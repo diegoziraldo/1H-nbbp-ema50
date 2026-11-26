@@ -388,11 +388,46 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 
   <div id="tradeDetailContent" class="trade-detail-grid"></div>
 
-  <div class="trade-detail-actions">
-   <a id="tradingViewLink" class="btn" target="_blank" rel="noopener">
-    Ver gráfico en TradingView ↗
-   </a>
-  </div>
+<div class="trade-detail-actions">
+ <a id="tradingViewLink" class="btn" target="_blank" rel="noopener">
+  Ver gráfico en TradingView ↗
+ </a>
+
+ <button id="generatePine" type="button">
+  Generar LONG para TradingView
+ </button>
+
+ <button id="copyPine" type="button" class="secondary" disabled>
+  Copiar Pine Script
+ </button>
+</div>
+
+<div id="pineContainer" hidden style="margin-top:18px">
+ <h3>Indicador de operación LONG</h3>
+
+ <div class="small" style="margin-bottom:8px">
+  Copiá el código y pegalo en TradingView → Pine Editor → Añadir al gráfico.
+ </div>
+
+ <textarea
+  id="pineCode"
+  readonly
+  spellcheck="false"
+  style="
+   width:100%;
+   min-height:300px;
+   resize:vertical;
+   background:#0b1119;
+   color:#c5e1f5;
+   border:1px solid var(--line);
+   border-radius:8px;
+   padding:14px;
+   font:12px/1.5 monospace;
+  "
+ ></textarea>
+
+ <div id="pineStatus" class="small" style="margin-top:8px"></div>
+</div>
 
   <div class="small" style="margin-top:12px">
    Fecha de la señal y de entrada disponibles arriba para localizar la vela.
@@ -909,6 +944,9 @@ function runBacktest(data,sig,cfg){
 
   closed.push({
    n:0,
+   timestamp_senal:data[p.si].timestamp,
+   timestamp_entrada:data[p.ei].timestamp,
+   timestamp_salida:data[i].timestamp,
    tipo:p.type,
    fecha_senal:data[p.si].date,
    fecha_entrada:data[p.ei].date,
@@ -1491,7 +1529,7 @@ function showTrade(number){
  const t=trades.find(x=>x.n===number);
 
  if(!t)return;
-
+ selectedTrade=t;
  const fields=[
 
   ['Estrategia',t.tipo],
@@ -1573,9 +1611,458 @@ function showTrade(number){
  });
 }
 
+
+/* =====================================================
+   GENERADOR PINE SCRIPT PARA TRADINGVIEW
+===================================================== */
+
+let selectedTrade = null;
+
+function generateTradePine(t){
+
+ const ticker=$('ticker').value.trim().toUpperCase();
+
+ const entryTime=Number(t.timestamp_entrada)*1000;
+ const exitTime=Number(t.timestamp_salida)*1000;
+
+ if(!Number.isFinite(entryTime)||!Number.isFinite(exitTime)){
+  throw Error('No se encontraron los timestamps de esta operación.');
+ }
+
+ const entry=Number(t.entrada);
+ const stop=Number(t.stop);
+ const target=Number(t.target);
+ const exit=Number(t.salida);
+
+ const fmtPine=n=>Number(n).toFixed(8);
+
+ const isOpen=t.motivo_salida==='ABIERTA';
+
+ const resultPct=Number(t.resultado*100).toFixed(2);
+ const riskReward=Number(t.rr_objetivo).toFixed(2);
+
+ const exitLabel=isOpen
+  ?'OPERACIÓN ABIERTA'
+  :'OPERACIÓN CERRADA';
+
+ return `//@version=6
+indicator("LONG ${ticker} - Trade #${t.n}", overlay=true, max_lines_count=20, max_labels_count=20, max_boxes_count=10)
+
+// =====================================================
+// CONFIGURACIÓN DE LA OPERACIÓN
+// =====================================================
+
+entryTime = input.time(${entryTime}, "Fecha de entrada")
+exitTime = input.time(${exitTime}, "Fecha de salida")
+
+entryPrice = input.float(${fmtPine(entry)}, "Precio de entrada")
+stopPrice = input.float(${fmtPine(stop)}, "Stop Loss")
+targetPrice = input.float(${fmtPine(target)}, "Take Profit")
+exitPrice = input.float(${fmtPine(exit)}, "Precio de salida")
+
+showLabels = input.bool(true, "Mostrar etiquetas")
+showZones = input.bool(true, "Mostrar zonas de riesgo y beneficio")
+
+// =====================================================
+// COLORES - ESTILO TRADINGVIEW
+// =====================================================
+
+profitColor = color.rgb(8, 153, 129)
+riskColor = color.rgb(242, 54, 69)
+entryColor = color.rgb(41, 98, 255)
+exitColor = color.rgb(255, 152, 0)
+
+profitBg = color.new(profitColor, 82)
+riskBg = color.new(riskColor, 82)
+
+// =====================================================
+// DETECCIÓN DE VELAS
+// =====================================================
+
+isEntryBar = time >= entryTime and (na(time[1]) or time[1] < entryTime)
+isExitBar = time >= exitTime and (na(time[1]) or time[1] < exitTime)
+
+var int entryBarIndex = na
+var int exitBarIndex = na
+
+var bool tradeStarted = false
+var bool tradeFinished = false
+
+// =====================================================
+// OBJETOS GRÁFICOS
+// =====================================================
+
+var box profitBox = na
+var box riskBox = na
+
+var line entryLine = na
+var line stopLine = na
+var line targetLine = na
+var line exitLine = na
+
+var label entryLabel = na
+var label stopLabel = na
+var label targetLabel = na
+var label exitLabel = na
+
+// =====================================================
+// INICIAR OPERACIÓN LONG
+// =====================================================
+
+if isEntryBar and not tradeStarted
+
+    tradeStarted := true
+    entryBarIndex := bar_index
+
+    // ZONA VERDE: BENEFICIO
+
+    if showZones
+
+        profitBox := box.new(
+             left=bar_index,
+             top=targetPrice,
+             right=bar_index,
+             bottom=entryPrice,
+             bgcolor=profitBg,
+             border_color=color.new(profitColor, 35),
+             border_width=1
+         )
+
+        // ZONA ROJA: RIESGO
+
+        riskBox := box.new(
+             left=bar_index,
+             top=entryPrice,
+             right=bar_index,
+             bottom=stopPrice,
+             bgcolor=riskBg,
+             border_color=color.new(riskColor, 35),
+             border_width=1
+         )
+
+    // LÍNEA DE ENTRADA
+
+    entryLine := line.new(
+         x1=bar_index,
+         y1=entryPrice,
+         x2=bar_index + 1,
+         y2=entryPrice,
+         color=entryColor,
+         width=2,
+         style=line.style_solid
+     )
+
+    // LÍNEA STOP LOSS
+
+    stopLine := line.new(
+         x1=bar_index,
+         y1=stopPrice,
+         x2=bar_index + 1,
+         y2=stopPrice,
+         color=riskColor,
+         width=1,
+         style=line.style_dashed
+     )
+
+    // LÍNEA TAKE PROFIT
+
+    targetLine := line.new(
+         x1=bar_index,
+         y1=targetPrice,
+         x2=bar_index + 1,
+         y2=targetPrice,
+         color=profitColor,
+         width=1,
+         style=line.style_dashed
+     )
+
+    // ETIQUETA DE ENTRADA
+
+    if showLabels
+
+        entryLabel := label.new(
+             x=bar_index,
+             y=entryPrice,
+             text="LONG #${t.n}\\nEntrada: " + str.tostring(entryPrice, format.mintick),
+             style=label.style_label_left,
+             color=entryColor,
+             textcolor=color.white,
+             size=size.small
+         )
+
+// =====================================================
+// EXTENDER ZONAS Y NIVELES
+// =====================================================
+
+if tradeStarted and not tradeFinished
+
+    // Extender cajas
+
+    if showZones and not na(profitBox)
+
+        box.set_right(profitBox, bar_index)
+
+    if showZones and not na(riskBox)
+
+        box.set_right(riskBox, bar_index)
+
+    // Extender líneas
+
+    if not na(entryLine)
+
+        line.set_x2(entryLine, bar_index)
+
+    if not na(stopLine)
+
+        line.set_x2(stopLine, bar_index)
+
+    if not na(targetLine)
+
+        line.set_x2(targetLine, bar_index)
+
+// =====================================================
+// CERRAR OPERACIÓN
+// =====================================================
+
+if ${!isOpen} and isExitBar and tradeStarted and not tradeFinished
+
+    tradeFinished := true
+    exitBarIndex := bar_index
+
+    // Finalizar zonas
+
+    if showZones and not na(profitBox)
+
+        box.set_right(profitBox, bar_index)
+
+    if showZones and not na(riskBox)
+
+        box.set_right(riskBox, bar_index)
+
+    // Finalizar líneas
+
+    if not na(entryLine)
+
+        line.set_x2(entryLine, bar_index)
+
+    if not na(stopLine)
+
+        line.set_x2(stopLine, bar_index)
+
+    if not na(targetLine)
+
+        line.set_x2(targetLine, bar_index)
+
+    // Línea de salida
+
+    exitLine := line.new(
+         x1=bar_index,
+         y1=exitPrice,
+         x2=bar_index + 2,
+         y2=exitPrice,
+         color=exitColor,
+         width=2,
+         style=line.style_solid
+     )
+
+    // Etiqueta de salida
+
+    if showLabels
+
+        exitLabel := label.new(
+             x=bar_index,
+             y=exitPrice,
+             text="SALIDA\\n" + str.tostring(exitPrice, format.mintick) + "\\nResultado: ${resultPct}%",
+             style=label.style_label_left,
+             color=exitColor,
+             textcolor=color.black,
+             size=size.small
+         )
+
+// =====================================================
+// ETIQUETAS DE STOP Y TARGET
+// =====================================================
+
+if tradeStarted and showLabels and barstate.islast
+
+    if na(stopLabel)
+
+        stopLabel := label.new(
+             x=bar_index + 1,
+             y=stopPrice,
+             text="STOP: " + str.tostring(stopPrice, format.mintick),
+             style=label.style_label_left,
+             color=riskColor,
+             textcolor=color.white,
+             size=size.small
+         )
+
+    else
+
+        label.set_x(stopLabel, bar_index + 1)
+        label.set_y(stopLabel, stopPrice)
+
+    if na(targetLabel)
+
+        targetLabel := label.new(
+             x=bar_index + 1,
+             y=targetPrice,
+             text="TARGET: " + str.tostring(targetPrice, format.mintick),
+             style=label.style_label_left,
+             color=profitColor,
+             textcolor=color.white,
+             size=size.small
+         )
+
+    else
+
+        label.set_x(targetLabel, bar_index + 1)
+        label.set_y(targetLabel, targetPrice)
+
+// =====================================================
+// INFORMACIÓN DE LA OPERACIÓN
+// =====================================================
+
+var table info = table.new(
+     position.top_right,
+     2,
+     5,
+     border_width=1,
+     border_color=color.new(color.gray, 65)
+ )
+
+if barstate.islast
+
+    table.cell(
+         info, 0, 0,
+         "LONG #${t.n}",
+         bgcolor=color.new(entryColor, 15),
+         text_color=color.white
+     )
+
+    table.cell(
+         info, 1, 0,
+         "${exitLabel}",
+         bgcolor=color.new(${isOpen?'profitColor':'exitColor'}, 20),
+         text_color=color.white
+     )
+
+    table.cell(
+         info, 0, 1,
+         "Entrada",
+         text_color=color.white,
+         bgcolor=color.new(color.gray, 80)
+     )
+
+    table.cell(
+         info, 1, 1,
+         str.tostring(entryPrice, format.mintick),
+         text_color=color.white
+     )
+
+    table.cell(
+         info, 0, 2,
+         "Stop Loss",
+         text_color=color.white,
+         bgcolor=color.new(riskColor, 75)
+     )
+
+    table.cell(
+         info, 1, 2,
+         str.tostring(stopPrice, format.mintick),
+         text_color=color.white
+     )
+
+    table.cell(
+         info, 0, 3,
+         "Take Profit",
+         text_color=color.white,
+         bgcolor=color.new(profitColor, 75)
+     )
+
+    table.cell(
+         info, 1, 3,
+         str.tostring(targetPrice, format.mintick),
+         text_color=color.white
+     )
+
+    table.cell(
+         info, 0, 4,
+         "Resultado",
+         text_color=color.white,
+         bgcolor=color.new(color.gray, 80)
+     )
+
+    table.cell(
+         info, 1, 4,
+         "${isOpen?'ABIERTA':resultPct+'%'}",
+         text_color=${isOpen?'color.white':'(Number(t.resultado)>=0?color.lime:color.red)'}
+     )
+`;
+}
+
+function showPineScript(){
+
+ if(!selectedTrade)return;
+
+ try{
+
+  const code=generateTradePine(selectedTrade);
+
+  $('pineCode').value=code;
+  $('pineContainer').hidden=false;
+  $('copyPine').disabled=false;
+
+  $('pineStatus').textContent=
+   'Script generado para '+selectedTrade.tipo+
+   ' · Operación #'+selectedTrade.n;
+
+  $('pineContainer').scrollIntoView({
+   behavior:'smooth',
+   block:'nearest'
+  });
+
+ }catch(error){
+
+  $('pineStatus').textContent=error.message;
+
+ }
+}
+
+async function copyPineScript(){
+
+ const code=$('pineCode').value;
+
+ if(!code)return;
+
+ try{
+
+  await navigator.clipboard.writeText(code);
+
+  $('pineStatus').textContent=
+   'Código copiado. Ahora pegalo en el Pine Editor de TradingView.';
+
+ }catch(error){
+
+  $('pineCode').focus();
+  $('pineCode').select();
+
+  const copied=document.execCommand('copy');
+
+  $('pineStatus').textContent=copied
+   ?'Código copiado. Pegalo en TradingView.'
+   :'Seleccioná el código y copialo manualmente con Ctrl+C.';
+
+ }
+}
+
 /* =====================================================
    EVENTOS DE FILTROS
 ===================================================== */
+
+$('generatePine').onclick=showPineScript;
+
+$('copyPine').onclick=copyPineScript;
 
 $('filterEntry').onchange=()=>drawTable(trades);
 
