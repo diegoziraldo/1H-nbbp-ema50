@@ -364,7 +364,7 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 
 <div class="trade-detail-actions">
  <a id="tradingViewLink" class="btn" target="_blank" rel="noopener">
-  Ver gráfico en TradingView ↗
+  Abrir en TradingView ↗ (copia el Pine)
  </a>
 
  <button id="generatePine" type="button">
@@ -719,6 +719,7 @@ async function loadYahooBars(){
   period,
   interval,
   exchange:meta.fullExchangeName||meta.exchangeName||'',
+  exName:meta.exchangeName||'',
   currency:meta.currency||''
  };
 }
@@ -1480,7 +1481,7 @@ function drawTable(all){
    }).join('')+
 
    `<td>
-    <button class="secondary trade-button" onclick="showTrade(${x.n})">
+    <button class="secondary trade-button" onclick="openTradeInTV(${x.n})">
      Ver trade
     </button>
    </td>`+
@@ -1570,7 +1571,7 @@ selectedTrade=t;$('pineContainer').hidden=true;$('copyPine').disabled=true;
  const interval=intervalMap[$('interval').value]||'1D';
 
  const url='https://www.tradingview.com/chart/?symbol='+
-  encodeURIComponent(ticker)+
+  encodeURIComponent(tvSymbol())+
   '&interval='+interval;
 
  $('tradingViewLink').href=url;
@@ -1589,6 +1590,30 @@ selectedTrade=t;$('pineContainer').hidden=true;$('copyPine').disabled=true;
 ===================================================== */
 
 let selectedTrade = null;
+let lastExName='';
+
+function tvSymbol(){
+ const t=$('ticker').value.trim().toUpperCase();
+ const ex={NMS:'NASDAQ',NGM:'NASDAQ',NCM:'NASDAQ',NYQ:'NYSE',PCX:'AMEX',ASE:'AMEX'}[lastExName];
+ if(!ex||!/^[A-Z.-]+$/.test(t))return t.replace('-','');
+ return ex+':'+t.replace('-','.');
+}
+
+/* Genera el Pine, lo copia al portapapeles y avisa qué hacer en TradingView */
+function sendToTV(){
+ if(!selectedTrade)return;
+ showPineScript();
+ navigator.clipboard?.writeText($('pineCode').value).catch(()=>{});
+ $('pineStatus').textContent=
+  'Pine copiado al portapapeles. En TradingView: abrí «Pine Editor» (abajo), pegá con Ctrl+V y tocá «Añadir al gráfico». '+
+  'Para ir a la fecha del trade: Alt+G → '+selectedTrade.fecha_entrada+'.';
+}
+
+function openTradeInTV(n){
+ showTrade(n);
+ sendToTV();
+ window.open($('tradingViewLink').href,'_blank','noopener');
+}
 
 function generateTradePine(t){
 
@@ -1614,125 +1639,68 @@ function generateTradePine(t){
  const exitLabel=isOpen?'OPERACIÓN ABIERTA':'SALIDA '+t.motivo_salida;
 
  return `//@version=6
-indicator("LONG ${ticker} - Trade #${t.n}", overlay=true, max_lines_count=10, max_labels_count=10)
+indicator("LONG ${ticker} - Trade #${t.n}", overlay=true, max_boxes_count=10, max_lines_count=10, max_labels_count=10)
 
 // ==========================================
-// OPERACIÓN
+// DATOS DE LA OPERACIÓN (editables)
 // ==========================================
 
-entryTime = input.time(${entryTime}, "Fecha y hora de entrada")
-exitTime = input.time(${exitTime}, "Fecha y hora de salida")
-
-entryPrice = input.float(${fmtPine(entry)}, "Precio de entrada")
-stopPrice = input.float(${fmtPine(stop)}, "Stop Loss")
+entryTime   = input.time(${entryTime}, "Fecha y hora de entrada")
+exitTime    = input.time(${exitTime}, "Fecha y hora de salida")
+entryPrice  = input.float(${fmtPine(entry)}, "Precio de entrada")
+stopPrice   = input.float(${fmtPine(stop)}, "Stop Loss")
 targetPrice = input.float(${fmtPine(target)}, "Take Profit")
-exitPrice = input.float(${fmtPine(exit)}, "Precio de salida")
+exitPrice   = input.float(${fmtPine(exit)}, "Precio de salida")
 
-// ==========================================
-// DETECCIÓN DE VELAS
-// ==========================================
+// Colores de la herramienta "Posición larga" de TradingView
+profitColor = #089981
+lossColor   = #F23645
+entryColor  = #787B86
 
-isEntryBar = time >= entryTime and (na(time[1]) or time[1] < entryTime)
-isExitBar = time >= exitTime and (na(time[1]) or time[1] < exitTime)
+riskPts   = entryPrice - stopPrice
+rewardPts = targetPrice - entryPrice
+rr        = riskPts > 0 ? rewardPts / riskPts : 0.0
+tpPct     = (targetPrice / entryPrice - 1) * 100
+slPct     = (stopPrice / entryPrice - 1) * 100
+resPct    = (exitPrice / entryPrice - 1) * 100
 
-var line entryLine = na
-var line stopLine = na
-var line targetLine = na
-var line exitLine = na
+var bool drawn = false
 
-var label entryLabel = na
-var label exitLabel = na
+if barstate.islast and not drawn
 
-var int entryBarIndex = na
-var bool exitDrawn = false
+    drawn := true
 
-// ==========================================
-// DIBUJAR ENTRADA LONG
-// ==========================================
+    // Zona de beneficio (verde): entrada -> take profit
+    box.new(entryTime, targetPrice, exitTime, entryPrice, xloc=xloc.bar_time,
+         border_color=profitColor, border_width=1,
+         bgcolor=color.new(profitColor, 82),
+         text="Objetivo: " + str.tostring(targetPrice, format.mintick) + " (+" + str.tostring(tpPct, "#.##") + "%)\\nR/R: " + str.tostring(rr, "#.##"),
+         text_color=color.white, text_size=size.small,
+         text_halign=text.align_center, text_valign=text.align_center)
 
-if isEntryBar and na(entryLine)
+    // Zona de riesgo (roja): entrada -> stop loss
+    box.new(entryTime, entryPrice, exitTime, stopPrice, xloc=xloc.bar_time,
+         border_color=lossColor, border_width=1,
+         bgcolor=color.new(lossColor, 82),
+         text="Stop: " + str.tostring(stopPrice, format.mintick) + " (" + str.tostring(slPct, "#.##") + "%)",
+         text_color=color.white, text_size=size.small,
+         text_halign=text.align_center, text_valign=text.align_center)
 
-    entryBarIndex := bar_index
+    // Línea de entrada
+    line.new(entryTime, entryPrice, exitTime, entryPrice, xloc=xloc.bar_time,
+         color=entryColor, width=1)
 
-    entryLine := line.new(
-         bar_index, entryPrice,
-         bar_index, entryPrice,
-         color=color.aqua,
-         width=2
-     )
+    // Etiqueta de entrada
+    label.new(entryTime, entryPrice,
+         "LONG #${t.n}\\nEntrada: " + str.tostring(entryPrice, format.mintick),
+         xloc=xloc.bar_time, style=label.style_label_right,
+         color=entryColor, textcolor=color.white, size=size.small)
 
-    stopLine := line.new(
-         bar_index, stopPrice,
-         bar_index, stopPrice,
-         color=color.red,
-         width=2,
-         style=line.style_dashed
-     )
-
-    targetLine := line.new(
-         bar_index, targetPrice,
-         bar_index, targetPrice,
-         color=color.lime,
-         width=2,
-         style=line.style_dashed
-     )
-
-    entryLabel := label.new(
-         bar_index,
-         low,
-         "LONG #${t.n}\\nENTRADA: " + str.tostring(entryPrice, format.mintick),
-         style=label.style_label_up,
-         color=color.aqua,
-         textcolor=color.black,
-         size=size.normal
-     )
-
-// ==========================================
-// EXTENDER NIVELES HASTA LA SALIDA
-// ==========================================
-
-if not na(entryLine) and not exitDrawn
-
-    line.set_x2(entryLine, bar_index)
-    line.set_x2(stopLine, bar_index)
-    line.set_x2(targetLine, bar_index)
-
-// ==========================================
-// DIBUJAR SALIDA
-// ==========================================
-
-if isExitBar and not exitDrawn and not na(entryLine)
-
-    exitDrawn := true
-
-    line.set_x2(entryLine, bar_index)
-    line.set_x2(stopLine, bar_index)
-    line.set_x2(targetLine, bar_index)
-
-    exitLine := line.new(
-         bar_index, exitPrice,
-         bar_index + 2, exitPrice,
-         color=color.orange,
-         width=2
-     )
-
-    exitLabel := label.new(
-         bar_index,
-         high,
-         "${exitLabel}\\nPRECIO: " + str.tostring(exitPrice, format.mintick) + "\\nRESULTADO: ${Number(t.resultado*100).toFixed(2)}%",
-         style=label.style_label_down,
-         color=color.orange,
-         textcolor=color.black,
-         size=size.normal
-     )
-
-// ==========================================
-// REFERENCIAS VISUALES
-// ==========================================
-
-plot(entryPrice, "Entrada LONG", color=color.new(color.aqua, 75), display=display.price_scale)
-plot(stopPrice, "Stop Loss", color=color.new(color.red, 75), display=display.price_scale)
-plot(targetPrice, "Take Profit", color=color.new(color.lime, 75), display=display.price_scale)
+    // Etiqueta de salida
+    label.new(exitTime, exitPrice,
+         "${exitLabel}\\nSalida: " + str.tostring(exitPrice, format.mintick) + "\\nResultado: " + (resPct >= 0 ? "+" : "") + str.tostring(resPct, "#.##") + "%",
+         xloc=xloc.bar_time, style=label.style_label_left,
+         color=resPct >= 0 ? profitColor : lossColor, textcolor=color.white, size=size.small)
 `;
 }
 
@@ -1826,6 +1794,7 @@ $('run').onclick=async()=>{
   const loaded=await loadYahooBars();
 
   bars=loaded.bars;
+  lastExName=loaded.exName;
 
   $('status').textContent=
    'Datos recibidos ('+fmt(bars.length,0)+
@@ -1993,6 +1962,7 @@ $('exportXlsx').onclick=()=>{
 Object.values(STRATEGIES).forEach(s=>$('strategy').add(new Option(s.name,s.id)));
 $('strategy').onchange=renderParams;
 $('generatePine').onclick=showPineScript;
+$('tradingViewLink').onclick=sendToTV;
 $('copyPine').onclick=copyPineScript;
 renderParams();
 
