@@ -154,7 +154,7 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
  display:block;font-size:17px;margin-top:5px;overflow-wrap:anywhere
 }
 #tradeDetail{margin-top:14px}
-.ovbox{position:absolute;display:flex;align-items:center;justify-content:center;color:#fff;font:600 11px sans-serif;text-align:center;box-sizing:border-box;white-space:pre;overflow:hidden}
+.ovbox{position:absolute;display:flex;align-items:center;justify-content:center;color:#fff;font:600 11px sans-serif;text-align:center;box-sizing:border-box;white-space:pre;overflow:visible;text-shadow:0 0 4px #000,0 0 2px #000}
 .trade-detail-actions{display:flex;gap:9px;flex-wrap:wrap}
 .trade-detail-actions a{text-decoration:none;display:inline-block}
 .comparison-legend{
@@ -373,6 +373,7 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 
 <div id="tradeChartWrap" style="position:relative;height:440px;margin:16px 0;border:1px solid #2a3a50;border-radius:10px;overflow:hidden">
  <div id="tradeChart" style="position:absolute;inset:0"></div>
+ <div id="tradeKey" style="position:absolute;left:10px;top:26px;z-index:3;font:600 12px monospace;pointer-events:none"></div>
  <div id="tradeLegend" style="position:absolute;left:10px;top:8px;z-index:3;font:12px monospace;color:#c5e1f5;pointer-events:none"></div>
  <div id="tradeOverlay" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
 </div>
@@ -942,7 +943,7 @@ registerStrategy({
    valid,
    stop:d.map((x,i)=>x.close-P.atrMult*a[i]),
    plots:[
-    {name:'EMA '+P.fast,color:'#2dd4bf',pane:'price',data:f},
+    {name:'EMA '+P.fast,color:'#4da3ff',pane:'price',data:f},
     {name:'EMA '+P.slow,color:'#f4bd50',pane:'price',data:s}
    ],
    signals:{CRUCE:d.map((_,i)=>i>0&&valid[i]&&f[i-1]<=s[i-1]&&f[i]>s[i])}
@@ -1708,10 +1709,12 @@ function drawTradeChart(t){
  };
 
  plots.filter(q=>q.pane==='price').forEach(q=>{
-  const s=tvChart.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
+  const s=tvChart.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:true,title:q.name,crosshairMarkerVisible:false});
   s.setData(mk(q));
   tvLines.push({s,name:q.name});
  });
+
+ $('tradeKey').innerHTML=plots.map(q=>'<span style="color:'+q.color+';margin-right:14px">━ '+q.name+'</span>').join('');
 
  $('tradeChart2Wrap').hidden=!lower.length;
 
