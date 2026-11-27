@@ -7,6 +7,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 
 <style>
 :root{
@@ -153,6 +154,7 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
  display:block;font-size:17px;margin-top:5px;overflow-wrap:anywhere
 }
 #tradeDetail{margin-top:14px}
+.ovbox{position:absolute;display:flex;align-items:center;justify-content:center;color:#fff;font:600 11px sans-serif;text-align:center;box-sizing:border-box;white-space:pre;overflow:hidden}
 .trade-detail-actions{display:flex;gap:9px;flex-wrap:wrap}
 .trade-detail-actions a{text-decoration:none;display:inline-block}
 .comparison-legend{
@@ -362,6 +364,24 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 
   <div id="tradeDetailContent" class="trade-detail-grid"></div>
 
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px">
+ <button class="secondary" id="prevTrade" type="button">◀ Anterior</button>
+ <button class="secondary" id="nextTrade" type="button">Siguiente ▶</button>
+ <button class="secondary" id="fitTrade" type="button">Centrar en el trade</button>
+ <span class="small">Atajos: ← → cambian de trade · rueda del mouse = zoom · arrastrar = mover</span>
+</div>
+
+<div id="tradeChartWrap" style="position:relative;height:440px;margin:16px 0;border:1px solid #2a3a50;border-radius:10px;overflow:hidden">
+ <div id="tradeChart" style="position:absolute;inset:0"></div>
+ <div id="tradeLegend" style="position:absolute;left:10px;top:8px;z-index:3;font:12px monospace;color:#c5e1f5;pointer-events:none"></div>
+ <div id="tradeOverlay" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
+</div>
+
+<div id="tradeChart2Wrap" hidden style="position:relative;height:170px;margin:-6px 0 16px;border:1px solid #2a3a50;border-radius:10px;overflow:hidden">
+ <div id="tradeChart2" style="position:absolute;inset:0"></div>
+ <div id="tradeLegend2" style="position:absolute;left:10px;top:6px;z-index:3;font:12px monospace;color:#c5e1f5;pointer-events:none"></div>
+</div>
+
 <div class="trade-detail-actions">
  <a id="tradingViewLink" class="btn" target="_blank" rel="noopener">
   Abrir en TradingView ↗ (copia el Pine)
@@ -373,6 +393,10 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 
  <button id="copyPine" type="button" class="secondary" disabled>
   Copiar Pine Script
+ </button>
+
+ <button id="openOM" type="button">
+  Abrir en OpenMarket ↗ (copia el wrun)
  </button>
 </div>
 
@@ -401,6 +425,23 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
  ></textarea>
 
  <div id="pineStatus" class="small" style="margin-top:8px"></div>
+</div>
+
+<div id="wrunContainer" hidden style="margin-top:18px">
+ <h3>Indicador LONG para OpenMarket (wrun)</h3>
+
+ <div class="small" style="margin-bottom:8px">
+  En OpenMarket: elegí el activo, abrí el Editor, New indicator, borrá todo, pegá este código y tocá Run.
+ </div>
+
+ <textarea
+  id="wrunCode"
+  readonly
+  spellcheck="false"
+  style="width:100%;min-height:300px;resize:vertical;background:#0b1119;color:#c5e1f5;border:1px solid var(--line);border-radius:8px;padding:14px;font:12px/1.5 monospace"
+ ></textarea>
+
+ <div id="wrunStatus" class="small" style="margin-top:8px"></div>
 </div>
 
   <div class="small" style="margin-top:12px">
@@ -838,7 +879,11 @@ function nbbpCompute(data,P){
   s2[i]=above&&bbp[i-1]>0&&green&&crossSignal&&!hammer;
  }
 
- return {valid,stop,signals:{ENTRADA_1:s1,ENTRADA_2:s2}};
+ return {valid,stop,signals:{ENTRADA_1:s1,ENTRADA_2:s2},plots:[
+  {name:'EMA 50',color:'#f4bd50',pane:'price',data:ema50},
+  {name:'BBP',color:'#2dd4bf',pane:'lower',data:bbp,ref:0},
+  {name:'Señal',color:'#fb923c',pane:'lower',data:signal}
+ ]};
 }
 
 /* =====================================================
@@ -896,6 +941,10 @@ registerStrategy({
   return {
    valid,
    stop:d.map((x,i)=>x.close-P.atrMult*a[i]),
+   plots:[
+    {name:'EMA '+P.fast,color:'#2dd4bf',pane:'price',data:f},
+    {name:'EMA '+P.slow,color:'#f4bd50',pane:'price',data:s}
+   ],
    signals:{CRUCE:d.map((_,i)=>i>0&&valid[i]&&f[i-1]<=s[i-1]&&f[i]>s[i])}
   };
  },
@@ -1481,7 +1530,7 @@ function drawTable(all){
    }).join('')+
 
    `<td>
-    <button class="secondary trade-button" onclick="openTradeInTV(${x.n})">
+    <button class="secondary trade-button" onclick="showTrade(${x.n})">
      Ver trade
     </button>
    </td>`+
@@ -1502,7 +1551,7 @@ function showTrade(number){
  const t=trades.find(x=>x.n===number);
 
  if(!t)return;
-selectedTrade=t;$('pineContainer').hidden=true;$('copyPine').disabled=true;
+selectedTrade=t;$('wrunContainer').hidden=true;$('pineContainer').hidden=true;$('copyPine').disabled=true;
  const fields=[
 
   ['Estrategia',t.tipo],
@@ -1577,6 +1626,7 @@ selectedTrade=t;$('pineContainer').hidden=true;$('copyPine').disabled=true;
  $('tradingViewLink').href=url;
 
  $('tradeDetail').hidden=false;
+ drawTradeChart(t);
 
  $('tradeDetail').scrollIntoView({
   behavior:'smooth',
@@ -1584,6 +1634,279 @@ selectedTrade=t;$('pineContainer').hidden=true;$('copyPine').disabled=true;
  });
 }
 
+
+/* =====================================================
+   GRÁFICO DEL TRADE (velas + LONG estilo TradingView)
+===================================================== */
+
+let tvChart=null,tvSeries=null,tvRaf=0,tvTrade=null,tvIdx=null,tvFit=null,tvChart2=null,tvLines=[],lastSig=null;
+
+function drawTradeChart(t){
+
+ cancelAnimationFrame(tvRaf);
+
+ if(tvChart){tvChart.remove();tvChart=null;}
+ if(tvChart2){tvChart2.remove();tvChart2=null;}
+ tvLines=[];
+
+ if(!window.LightweightCharts){
+  $('tradeChartWrap').hidden=true;
+  return;
+ }
+
+ $('tradeChartWrap').hidden=false;
+
+ const el=$('tradeChart');
+ const sec=x=>{x=Number(x);return x>1e11?Math.round(x/1000):x;};
+
+ const lo=Math.min(t.stop,t.entrada),hi=Math.max(t.target,t.entrada,t.salida);
+
+ tvChart=LightweightCharts.createChart(el,{
+  width:el.clientWidth,
+  height:el.clientHeight,
+  layout:{background:{color:'transparent'},textColor:'#9fb3c8'},
+  grid:{vertLines:{color:'rgba(120,140,170,.10)'},horzLines:{color:'rgba(120,140,170,.10)'}},
+  timeScale:{timeVisible:!['1d','1wk','1mo'].includes($('interval').value),borderColor:'#2a3a50'},
+  rightPriceScale:{borderColor:'#2a3a50'}
+ });
+
+ tvSeries=tvChart.addCandlestickSeries({
+  upColor:'#089981',downColor:'#F23645',borderVisible:false,
+  wickUpColor:'#089981',wickDownColor:'#F23645',
+  autoscaleInfoProvider:orig=>{
+   const r=orig();
+   if(!r)return{priceRange:{minValue:lo,maxValue:hi}};
+   return{
+    priceRange:{minValue:Math.min(r.priceRange.minValue,lo),maxValue:Math.max(r.priceRange.maxValue,hi)},
+    margins:r.margins
+   };
+  }
+ });
+
+ const seen=new Set(),arr=[],tIdx=new Map();
+
+ bars.forEach((b,bi)=>{
+  const x=sec(b.timestamp);
+  if(Number.isFinite(x)&&!seen.has(x)){
+   seen.add(x);
+   tIdx.set(x,bi);
+   arr.push({time:x,open:b.open,high:b.high,low:b.low,close:b.close});
+  }
+ });
+
+ arr.sort((a,b)=>a.time-b.time);
+ tvSeries.setData(arr);
+
+ const plots=(lastSig&&lastSig.plots)||[];
+ const lower=plots.filter(q=>q.pane==='lower');
+ const mk=q=>arr.map(c=>({time:c.time,value:q.data[tIdx.get(c.time)]})).filter(d=>Number.isFinite(d.value));
+ const base={
+  layout:{background:{color:'transparent'},textColor:'#9fb3c8'},
+  grid:{vertLines:{color:'rgba(120,140,170,.10)'},horzLines:{color:'rgba(120,140,170,.10)'}},
+  timeScale:{timeVisible:!['1d','1wk','1mo'].includes($('interval').value),borderColor:'#2a3a50'},
+  rightPriceScale:{borderColor:'#2a3a50',minimumWidth:80}
+ };
+
+ plots.filter(q=>q.pane==='price').forEach(q=>{
+  const s=tvChart.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
+  s.setData(mk(q));
+  tvLines.push({s,name:q.name});
+ });
+
+ $('tradeChart2Wrap').hidden=!lower.length;
+
+ if(lower.length){
+  const el2=$('tradeChart2');
+  tvChart2=LightweightCharts.createChart(el2,{...base,width:el2.clientWidth,height:el2.clientHeight});
+  const l2=[];
+  lower.forEach(q=>{
+   const s=tvChart2.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:false});
+   s.setData(mk(q));
+   if(q.ref!==undefined)s.createPriceLine({price:q.ref,color:'#64748b',lineWidth:1,lineStyle:2,axisLabelVisible:false});
+   l2.push({s,name:q.name,color:q.color});
+  });
+  $('tradeLegend2').textContent=lower.map(q=>q.name).join(' · ');
+  tvChart2.subscribeCrosshairMove(p=>{
+   $('tradeLegend2').textContent=l2.map(x=>{const v=p.seriesData&&p.seriesData.get(x.s);return x.name+(v?' '+fmt(v.value,3):'');}).join('   ');
+  });
+  let busy=false;
+  const link=(a,b)=>a.timeScale().subscribeVisibleLogicalRangeChange(r=>{
+   if(!r||busy)return;
+   busy=true;b.timeScale().setVisibleLogicalRange(r);busy=false;
+  });
+  link(tvChart,tvChart2);
+  link(tvChart2,tvChart);
+ }
+
+ const eT=sec(t.timestamp_entrada),xT=sec(t.timestamp_salida);
+ let ei=arr.findIndex(c=>c.time>=eT);
+ let xi=arr.findIndex(c=>c.time>=xT);
+ if(ei<0)ei=arr.length-1;
+ if(xi<0)xi=arr.length-1;
+
+ tvIdx={e:arr[ei].time,x:arr[xi].time};
+ tvTrade=t;
+
+ const pad=Math.max(25,Math.round((xi-ei)*0.5));
+ tvFit={from:ei-pad,to:xi+pad};
+ tvChart.timeScale().setVisibleLogicalRange(tvFit);
+
+ const k=trades.findIndex(x=>x.n===t.n);
+ $('prevTrade').disabled=k<=0;
+ $('nextTrade').disabled=k>=trades.length-1;
+
+ $('tradeLegend').textContent='LONG #'+t.n+' · '+$('ticker').value.toUpperCase()+' · '+$('interval').value+'   (pasá el mouse sobre una vela)';
+
+ tvChart.subscribeCrosshairMove(p=>{
+  const d=p.seriesData&&p.seriesData.get(tvSeries);
+  if(d)$('tradeLegend').textContent='O '+fmt(d.open,4)+'  H '+fmt(d.high,4)+'  L '+fmt(d.low,4)+'  C '+fmt(d.close,4)+tvLines.map(x=>{const v=p.seriesData.get(x.s);return v?'   '+x.name+' '+fmt(v.value,4):'';}).join('');
+ });
+
+ const rr=(t.entrada-t.stop)>0?(t.target-t.entrada)/(t.entrada-t.stop):0;
+ const tp=(t.target/t.entrada-1)*100,sl=(t.stop/t.entrada-1)*100;
+
+ $('tradeOverlay').innerHTML=
+  '<div id="ov_p" class="ovbox" style="background:rgba(8,153,129,.22);border:1px solid #089981">Objetivo '+fmt(t.target,4)+' (+'+tp.toFixed(2)+'%)\nR/R '+rr.toFixed(2)+'</div>'+
+  '<div id="ov_l" class="ovbox" style="background:rgba(242,54,69,.22);border:1px solid #F23645">Stop '+fmt(t.stop,4)+' ('+sl.toFixed(2)+'%)</div>'+
+  '<div id="ov_e" style="position:absolute;height:0;border-top:1px solid #787B86"></div>'+
+  '<div id="ov_x" class="ovbox" style="padding:3px 7px;border-radius:4px;background:'+(t.resultado>=0?'#089981':'#F23645')+'">'+t.motivo_salida+'\n'+pct(t.resultado)+'</div>';
+
+ const loop=()=>{
+  if($('tradeDetail').hidden||!tvChart)return;
+  updateOverlay();
+  tvRaf=requestAnimationFrame(loop);
+ };
+
+ loop();
+}
+
+function stepTrade(d){
+ if(!selectedTrade)return;
+ const i=trades.findIndex(x=>x.n===selectedTrade.n)+d;
+ if(i>=0&&i<trades.length)showTrade(trades[i].n);
+}
+
+function updateOverlay(){
+
+ const t=tvTrade,ts=tvChart.timeScale();
+ const x1=ts.timeToCoordinate(tvIdx.e),x2raw=ts.timeToCoordinate(tvIdx.x);
+ const y=p=>tvSeries.priceToCoordinate(p);
+ const yT=y(t.target),yE=y(t.entrada),yS=y(t.stop),yX=y(t.salida);
+ const show=x1!==null&&x2raw!==null&&yT!==null&&yE!==null&&yS!==null;
+
+ ['ov_p','ov_l','ov_e','ov_x'].forEach(id=>{
+  const n=$(id);if(n)n.style.display=show?'':'none';
+ });
+
+ if(!show)return;
+
+ const x2=Math.max(x2raw,x1+8),w=x2-x1;
+ const box=(id,top,bottom)=>{
+  const n=$(id);
+  n.style.left=x1+'px';n.style.width=w+'px';
+  n.style.top=Math.min(top,bottom)+'px';n.style.height=Math.abs(bottom-top)+'px';
+ };
+
+ box('ov_p',yT,yE);
+ box('ov_l',yE,yS);
+
+ const e=$('ov_e');
+ e.style.left=x1+'px';e.style.width=w+'px';e.style.top=yE+'px';
+
+ const x=$('ov_x');
+ x.style.left=(x2+6)+'px';
+ x.style.top=((yX??yE)-16)+'px';
+}
+
+window.addEventListener('resize',()=>{
+ if(tvChart)tvChart.applyOptions({width:$('tradeChart').clientWidth});
+ if(tvChart2)tvChart2.applyOptions({width:$('tradeChart2').clientWidth});
+});
+
+/* =====================================================
+   GENERADOR WRUN PARA OPENMARKET (long estilo posición larga)
+===================================================== */
+
+function generateTradeWrun(t){
+
+ const ticker=$('ticker').value.trim().toUpperCase();
+ const sec=x=>{x=Number(x);return x>1e11?Math.round(x/1000):x;};
+ const tEntry=sec(t.timestamp_entrada),tExit=sec(t.timestamp_salida);
+
+ if(!Number.isFinite(tEntry)||!Number.isFinite(tExit))
+  throw Error('No se encontraron los timestamps de esta operación.');
+
+ const entry=Number(t.entrada),stop=Number(t.stop),target=Number(t.target),exit=Number(t.salida);
+ const f=n=>Number(n).toFixed(8);
+ const rr=(entry-stop)>0?(target-entry)/(entry-stop):0;
+ const tp=(target/entry-1)*100,sl=(stop/entry-1)*100,res=(exit/entry-1)*100;
+ const price=n=>Number(n).toFixed(n>=100?2:4);
+ const isOpen=t.motivo_salida==='ABIERTA';
+ const exitWord=isOpen?'OPERACION ABIERTA':'SALIDA '+t.motivo_salida;
+ const resColor=res>=0?'#089981':'#F23645';
+
+ return `//@lang=wrun-ts
+// LONG ${ticker} - Trade #${t.n} (generado por el backtester)
+// Dibuja la posición larga entre la fecha de entrada y la de salida.
+
+output("t_entry", none, overlay, { description: "Entrada, epoch segundos" });
+output("t_exit", none, overlay, { description: "Salida, epoch segundos" });
+output("p_target", none, overlay, { description: "Take profit" });
+output("p_entry", none, overlay, { description: "Precio de entrada" });
+output("p_stop", none, overlay, { description: "Stop loss" });
+output("p_exit", none, overlay, { description: "Precio de salida" });
+string("target_note", { max_bytes: 96 });
+string("stop_note", { max_bytes: 96 });
+string("entry_note", { max_bytes: 96 });
+string("exit_note", { max_bytes: 96 });
+
+// Zona de beneficio (verde): entrada -> take profit
+draw.box("profit_zone", { left: "t_entry", top: "p_target", right: "t_exit", bottom: "p_entry", color: "#089981", border_color: "#089981", opacity: 0.2, border_width: 1, text: "target_note", text_color: "#ffffff", font_size: 12, align: "center", valign: "middle" });
+
+// Zona de riesgo (roja): entrada -> stop loss
+draw.box("risk_zone", { left: "t_entry", top: "p_entry", right: "t_exit", bottom: "p_stop", color: "#F23645", border_color: "#F23645", opacity: 0.2, border_width: 1, text: "stop_note", text_color: "#ffffff", font_size: 12, align: "center", valign: "middle" });
+
+// Línea de entrada y etiquetas
+draw.line("entry_line", { x1: "t_entry", y1: "p_entry", x2: "t_exit", y2: "p_entry", color: "#787B86", width: 1 });
+draw.label("entry_tag", { x: "t_entry", y: "p_entry", text: "entry_note", color: "#ffffff", style: "box", background_color: "#787B86", align: "right" });
+draw.label("exit_tag", { x: "t_exit", y: "p_exit", text: "exit_note", color: "#ffffff", style: "box", background_color: "${resColor}", align: "left" });
+
+function onBar(): void {
+  out_t_entry(${tEntry.toFixed(1)});
+  out_t_exit(${tExit.toFixed(1)});
+  out_p_target(${f(target)});
+  out_p_entry(${f(entry)});
+  out_p_stop(${f(stop)});
+  out_p_exit(${f(exit)});
+  str_target_note("Objetivo ${price(target)} (+${tp.toFixed(2)}%)\\nR/R ${rr.toFixed(2)}");
+  str_stop_note("Stop ${price(stop)} (${sl.toFixed(2)}%)");
+  str_entry_note("LONG #${t.n}\\nEntrada ${price(entry)}");
+  str_exit_note("${exitWord}\\nSalida ${price(exit)}\\nResultado ${res>=0?'+':''}${res.toFixed(2)}%");
+}
+`;
+}
+
+function showWrunScript(open){
+
+ if(!selectedTrade)return;
+
+ try{
+  const code=generateTradeWrun(selectedTrade);
+  $('wrunCode').value=code;
+  $('wrunContainer').hidden=false;
+  navigator.clipboard?.writeText(code).catch(()=>{});
+  $('wrunStatus').textContent=
+   'wrun copiado al portapapeles. En OpenMarket: abrí el activo '+$('ticker').value.toUpperCase()+
+   ' en temporalidad '+$('interval').value+', botón «Editor» (necesita cuenta con email verificado), '+
+   '«New indicator», borrá todo, pegá con Ctrl+V y tocá «Run». El long aparece en la fecha '+
+   selectedTrade.fecha_entrada+'; si no se ve, desplazá el gráfico hasta esa fecha.';
+  if(open)window.open('https://openmarket.xyz/chart/#wrun-open=v1','_blank','noopener');
+  else $('wrunContainer').scrollIntoView({behavior:'smooth',block:'nearest'});
+ }catch(error){
+  $('wrunContainer').hidden=false;
+  $('wrunStatus').textContent=error.message;
+ }
+}
 
 /* =====================================================
    GENERADOR PINE SCRIPT PARA TRADINGVIEW
@@ -1605,7 +1928,7 @@ function sendToTV(){
  showPineScript();
  navigator.clipboard?.writeText($('pineCode').value).catch(()=>{});
  $('pineStatus').textContent=
-  'Pine copiado al portapapeles. En TradingView: abrí «Pine Editor» (abajo), pegá con Ctrl+V y tocá «Añadir al gráfico». '+
+  'Pine copiado al portapapeles (el long ya lo ves arriba en esta página). En TradingView: abrí «Pine Editor» (abajo), pegá con Ctrl+V y tocá «Añadir al gráfico». '+
   'Para ir a la fecha del trade: Alt+G → '+selectedTrade.fecha_entrada+'.';
 }
 
@@ -1664,14 +1987,22 @@ tpPct     = (targetPrice / entryPrice - 1) * 100
 slPct     = (stopPrice / entryPrice - 1) * 100
 resPct    = (exitPrice / entryPrice - 1) * 100
 
+var int eIdx = na
 var bool drawn = false
 
-if barstate.islast and not drawn
+// Primera vela a partir de la fecha de entrada
+if na(eIdx) and time >= entryTime
+    eIdx := bar_index
+
+// Se dibuja al llegar a la vela de salida (o en la última vela si sigue abierta)
+if not drawn and not na(eIdx) and (time >= exitTime or barstate.islast)
 
     drawn := true
 
+    int xIdx = bar_index > eIdx ? bar_index : eIdx + 1
+
     // Zona de beneficio (verde): entrada -> take profit
-    box.new(entryTime, targetPrice, exitTime, entryPrice, xloc=xloc.bar_time,
+    box.new(eIdx, targetPrice, xIdx, entryPrice,
          border_color=profitColor, border_width=1,
          bgcolor=color.new(profitColor, 82),
          text="Objetivo: " + str.tostring(targetPrice, format.mintick) + " (+" + str.tostring(tpPct, "#.##") + "%)\\nR/R: " + str.tostring(rr, "#.##"),
@@ -1679,7 +2010,7 @@ if barstate.islast and not drawn
          text_halign=text.align_center, text_valign=text.align_center)
 
     // Zona de riesgo (roja): entrada -> stop loss
-    box.new(entryTime, entryPrice, exitTime, stopPrice, xloc=xloc.bar_time,
+    box.new(eIdx, entryPrice, xIdx, stopPrice,
          border_color=lossColor, border_width=1,
          bgcolor=color.new(lossColor, 82),
          text="Stop: " + str.tostring(stopPrice, format.mintick) + " (" + str.tostring(slPct, "#.##") + "%)",
@@ -1687,19 +2018,18 @@ if barstate.islast and not drawn
          text_halign=text.align_center, text_valign=text.align_center)
 
     // Línea de entrada
-    line.new(entryTime, entryPrice, exitTime, entryPrice, xloc=xloc.bar_time,
-         color=entryColor, width=1)
+    line.new(eIdx, entryPrice, xIdx, entryPrice, color=entryColor, width=1)
 
     // Etiqueta de entrada
-    label.new(entryTime, entryPrice,
+    label.new(eIdx, entryPrice,
          "LONG #${t.n}\\nEntrada: " + str.tostring(entryPrice, format.mintick),
-         xloc=xloc.bar_time, style=label.style_label_right,
+         style=label.style_label_right,
          color=entryColor, textcolor=color.white, size=size.small)
 
     // Etiqueta de salida
-    label.new(exitTime, exitPrice,
+    label.new(xIdx, exitPrice,
          "${exitLabel}\\nSalida: " + str.tostring(exitPrice, format.mintick) + "\\nResultado: " + (resPct >= 0 ? "+" : "") + str.tostring(resPct, "#.##") + "%",
-         xloc=xloc.bar_time, style=label.style_label_left,
+         style=label.style_label_left,
          color=resPct >= 0 ? profitColor : lossColor, textcolor=color.white, size=size.small)
 `;
 }
@@ -1768,6 +2098,7 @@ $('filterEntry').onchange=()=>drawTable(trades);
 $('filterResult').onchange=()=>drawTable(trades);
 
 $('closeTradeDetail').onclick=()=>{
+ cancelAnimationFrame(tvRaf);
  $('tradeDetail').hidden=true;
 };
 
@@ -1814,6 +2145,7 @@ $('run').onclick=async()=>{
   };
 
   const sig=cfg.strat.compute(bars,cfg.params);
+  lastSig=sig;
 
   // BACKTEST COMBINADO ORIGINAL
 
@@ -1962,6 +2294,15 @@ $('exportXlsx').onclick=()=>{
 Object.values(STRATEGIES).forEach(s=>$('strategy').add(new Option(s.name,s.id)));
 $('strategy').onchange=renderParams;
 $('generatePine').onclick=showPineScript;
+$('openOM').onclick=()=>showWrunScript(true);
+$('prevTrade').onclick=()=>stepTrade(-1);
+$('nextTrade').onclick=()=>stepTrade(1);
+$('fitTrade').onclick=()=>{if(tvChart&&tvFit)tvChart.timeScale().setVisibleLogicalRange(tvFit);};
+document.addEventListener('keydown',e=>{
+ if($('tradeDetail').hidden||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName))return;
+ if(e.key==='ArrowLeft')stepTrade(-1);
+ if(e.key==='ArrowRight')stepTrade(1);
+});
 $('tradingViewLink').onclick=sendToTV;
 $('copyPine').onclick=copyPineScript;
 renderParams();
