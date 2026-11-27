@@ -1,10 +1,9 @@
-
 <!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Backtest NBBP — Browser</title>
+<title>Panel de backtests — Browser</title>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -184,7 +183,7 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 <header class="top">
  <div>
   <h1>Panel de backtest</h1>
-  <div class="muted">EMA 50 + NBBP · Motor ejecutado en tu navegador</div>
+  <div class="muted" id="subtitle"></div>
  </div>
  <div class="actions">
   <button class="secondary" id="exportXlsx" disabled>Exportar Excel</button>
@@ -229,9 +228,11 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
  </div>
 
  <div class="field">
-  <span>VENTANA NBBP (0 = histórico)</span>
-  <input id="window" type="number" min="0" value="0">
+  <span>ESTRATEGIA</span>
+  <select id="strategy"></select>
  </div>
+
+ <span id="strategyParams" style="display:contents"></span>
 
  <div class="field">
   <span>CAPITAL INICIAL USD</span>
@@ -245,11 +246,6 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
    <option value="next_open">Apertura siguiente vela</option>
   </select>
  </div>
-
- <label class="check">
-  <input id="deferred" type="checkbox" checked>
-  Entrada 1 diferida
- </label>
 
  <label class="check">
   <input id="overlap" type="checkbox" checked>
@@ -281,30 +277,10 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
     <h2>Comparación de estrategias</h2>
     <div class="small">Simulaciones independientes con el mismo capital inicial</div>
    </div>
-   <span class="strategy-tag">ENTRADA 1 vs ENTRADA 2</span>
+   <span class="strategy-tag" id="variantTag"></span>
   </div>
 
-  <div class="grid" style="margin-top:15px;margin-bottom:0">
-
-   <article class="strategy-panel">
-    <div class="strategy-heading">
-     <h3>ENTRADA 1</h3>
-     <span class="strategy-tag">Primera señal</span>
-    </div>
-    <div class="chart"><canvas id="strategy1Chart"></canvas></div>
-    <div id="strategy1Stats" class="strategy-stats"></div>
-   </article>
-
-   <article class="strategy-panel">
-    <div class="strategy-heading">
-     <h3>ENTRADA 2</h3>
-     <span class="strategy-tag">Segunda señal</span>
-    </div>
-    <div class="chart"><canvas id="strategy2Chart"></canvas></div>
-    <div id="strategy2Stats" class="strategy-stats"></div>
-   </article>
-
-  </div>
+  <div class="grid" id="variantPanels" style="margin-top:15px;margin-bottom:0"></div>
 
   <div style="margin-top:22px">
    <h2>Comparación de capital acumulado</h2>
@@ -353,8 +329,6 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
     <div class="actions">
      <select id="filterEntry">
       <option value="">Todas las entradas</option>
-      <option>ENTRADA_1</option>
-      <option>ENTRADA_2</option>
      </select>
 
      <select id="filterResult">
@@ -646,41 +620,26 @@ function resampleBars(rows,hours){
  return [...groups.values()];
 }
 
+const dataCache=new Map();
+const PROXIES=[
+ u=>'https://proxy.cors.dev/'+u,
+ u=>'https://corsproxy.io/?'+encodeURIComponent(u),
+ u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u)
+];
+
 async function fetchJsonWithFallback(url){
-
- try{
-
-  const target='https://proxy.cors.dev/'+url;
-
-  const response=await fetch(target,{
-   cache:'no-store',
-   credentials:'omit'
-  });
-
-  if(!response.ok){
-
-   const proxyError=response.headers.get('X-Cors-Error');
-
-   throw Error(proxyError||'HTTP '+response.status);
-  }
-
-  const data=await response.json();
-
-  if(data?.chart?.error)
-   throw Error(data.chart.error.description||'Yahoo Finance devolvió un error.');
-
-  if(!data?.chart?.result?.length)
-   throw Error('Yahoo Finance no devolvió datos para ese símbolo y período.');
-
-  return data;
-
- }catch(error){
-
-  throw Error(
-   'No se pudo obtener el historial de Yahoo Finance. '+
-   'Detalle: '+(error.message||String(error))
-  );
+ let last='';
+ for(const mk of PROXIES){
+  try{
+   const r=await fetch(mk(url),{cache:'no-store',credentials:'omit'});
+   if(!r.ok)throw Error('HTTP '+r.status);
+   const data=await r.json();
+   if(data?.chart?.error)throw Error(data.chart.error.description||'Yahoo Finance devolvió un error.');
+   if(!data?.chart?.result?.length)throw Error('Yahoo Finance no devolvió datos para ese símbolo y período.');
+   return data;
+  }catch(e){last=e.message||String(e);}
  }
+ throw Error('No se pudo obtener el historial de Yahoo Finance. Detalle: '+last);
 }
 
 async function loadYahooBars(){
@@ -709,7 +668,8 @@ async function loadYahooBars(){
 
  $('status').textContent='Consultando '+ticker+' en Yahoo Finance…';
 
- const payload=await fetchJsonWithFallback(url);
+ let payload=dataCache.get(url);
+ if(!payload){payload=await fetchJsonWithFallback(url);dataCache.set(url,payload);}
  const result=payload?.chart?.result?.[0];
 
  if(!result)
@@ -786,7 +746,8 @@ function ema(values,len){
  return out;
 }
 
-function calculateSignals(data,window,deferred){
+function nbbpCompute(data,P){
+ const window=P.window,deferred=P.deferred;
 
  const n=data.length;
 
@@ -876,11 +837,96 @@ function calculateSignals(data,window,deferred){
   s2[i]=above&&bbp[i-1]>0&&green&&crossSignal&&!hammer;
  }
 
- return {s1,s2,valid,stop,bbp,signal,ema50};
+ return {valid,stop,signals:{ENTRADA_1:s1,ENTRADA_2:s2}};
 }
 
 /* =====================================================
-   MOTOR DE BACKTEST ORIGINAL
+   REGISTRO DE ESTRATEGIAS
+   Para agregar una nueva: registerStrategy({...}) y listo.
+   - params:   inputs que aparecen solos en la barra
+   - variants: cada señal/entrada (se comparan entre sí)
+   - compute(data,P) -> {valid:[bool], stop:[num], signals:{ID:[bool]}}
+   - exits(id,entry,stop,P) -> {sl,tp,rr,extended} | null
+===================================================== */
+
+const STRATEGIES={};
+const registerStrategy=s=>{STRATEGIES[s.id]=s;};
+const STRAT=()=>STRATEGIES[$('strategy').value];
+
+registerStrategy({
+ id:'nbbp',
+ name:'EMA 50 + NBBP',
+ desc:'Cruce del NBBP sobre cero y sobre su señal, con filtro de EMA 50',
+ params:[
+  {key:'window',label:'VENTANA NBBP (0 = histórico)',type:'number',value:0,min:0},
+  {key:'deferred',label:'Entrada 1 diferida',type:'checkbox',value:true}
+ ],
+ variants:[
+  {id:'ENTRADA_1',label:'ENTRADA 1',tag:'Primera señal',color:'#2dd4bf'},
+  {id:'ENTRADA_2',label:'ENTRADA 2',tag:'Segunda señal',color:'#f4bd50'}
+ ],
+ compute:nbbpCompute,
+ exits(type,entry,sl){
+  if(!Number.isFinite(sl)||entry<=sl)return null;
+  const rr=type==='ENTRADA_1'?2:1;
+  let tp=entry+rr*(entry-sl),extended=false;
+  if((tp-entry)/entry<.05){tp=entry*1.05;extended=true;}
+  return {sl,tp,rr,extended};
+ }
+});
+
+/* Ejemplo / plantilla: cruce de medias con stop por ATR */
+registerStrategy({
+ id:'cross',
+ name:'Cruce de EMAs (ejemplo)',
+ desc:'EMA rápida cruza sobre EMA lenta; stop = ATR(14)',
+ params:[
+  {key:'fast',label:'EMA RÁPIDA',type:'number',value:20,min:2},
+  {key:'slow',label:'EMA LENTA',type:'number',value:50,min:3},
+  {key:'atrMult',label:'STOP (x ATR)',type:'number',value:2,min:.5,step:.5},
+  {key:'rr',label:'RIESGO/BENEFICIO',type:'number',value:2,min:.5,step:.5}
+ ],
+ variants:[{id:'CRUCE',label:'CRUCE EMAs',tag:'Cruce alcista',color:'#a78bfa'}],
+ compute(d,P){
+  const c=d.map(x=>x.close),f=ema(c,P.fast),s=ema(c,P.slow);
+  const tr=d.map((x,i)=>i?Math.max(x.high-x.low,Math.abs(x.high-d[i-1].close),Math.abs(x.low-d[i-1].close)):x.high-x.low);
+  const a=ema(tr,14);
+  const valid=d.map((_,i)=>i>=Math.max(300,P.slow*3)&&Number.isFinite(s[i])&&Number.isFinite(a[i]));
+  return {
+   valid,
+   stop:d.map((x,i)=>x.close-P.atrMult*a[i]),
+   signals:{CRUCE:d.map((_,i)=>i>0&&valid[i]&&f[i-1]<=s[i-1]&&f[i]>s[i])}
+  };
+ },
+ exits(type,entry,sl,P){
+  if(!Number.isFinite(sl)||entry<=sl)return null;
+  return {sl,tp:entry+P.rr*(entry-sl),rr:P.rr,extended:false};
+ }
+});
+
+function renderParams(){
+ const s=STRAT();
+ $('subtitle').textContent=s.name+' · '+s.desc+' · Motor ejecutado en tu navegador';
+ $('strategyParams').innerHTML=s.params.map(p=>p.type==='checkbox'
+  ?`<label class="check"><input id="p_${p.key}" type="checkbox" ${p.value?'checked':''}>${p.label}</label>`
+  :`<div class="field"><span>${p.label}</span><input id="p_${p.key}" type="number" min="${p.min??0}" step="${p.step??1}" value="${p.value}"></div>`
+ ).join('');
+ $('filterEntry').innerHTML='<option value="">Todas las entradas</option>'+
+  s.variants.map(v=>`<option value="${v.id}">${v.label}</option>`).join('');
+ $('variantTag').textContent=s.variants.map(v=>v.label).join(' vs ');
+}
+
+function readParams(){
+ const o={};
+ STRAT().params.forEach(p=>{
+  const e=$('p_'+p.key);
+  o[p.key]=p.type==='checkbox'?e.checked:Math.max(p.min??0,Number(e.value)||0);
+ });
+ return o;
+}
+
+/* =====================================================
+   MOTOR DE BACKTEST
 ===================================================== */
 
 function runBacktest(data,sig,cfg){
@@ -897,22 +943,9 @@ function runBacktest(data,sig,cfg){
  function open(type,si,i,raw){
 
   let entry=raw*(1+slip);
-  let sl=sig.stop[si];
-
-  if(!Number.isFinite(sl)||entry<=sl)return;
-
-  let risk=entry-sl;
-
-  let rr=type==='ENTRADA_1'?2:1;
-
-  let tp=entry+rr*risk;
-  let extended=false;
-
-  if((tp-entry)/entry<.05){
-
-   tp=entry*1.05;
-   extended=true;
-  }
+  const ex=cfg.strat.exits(type,entry,sig.stop[si],cfg.params);
+  if(!ex)return;
+  let sl=ex.sl,tp=ex.tp,rr=ex.rr,extended=ex.extended;
 
   let base=mark(raw);
 
@@ -1000,13 +1033,8 @@ function runBacktest(data,sig,cfg){
 
   if(sig.valid[i]){
 
-   let types=cfg.overlap
-    ?['ENTRADA_1','ENTRADA_2'].filter(
-      t=>t==='ENTRADA_1'?sig.s1[i]:sig.s2[i]
-     )
-    :!positions.length
-     ?(sig.s1[i]?['ENTRADA_1']:sig.s2[i]?['ENTRADA_2']:[])
-     :[];
+   const hit=cfg.strat.variants.map(v=>v.id).filter(t=>sig.signals[t]?.[i]);
+   let types=cfg.overlap?hit:(!positions.length?hit.slice(0,1):[]);
 
    for(const type of types){
 
@@ -1050,22 +1078,12 @@ function runBacktest(data,sig,cfg){
 
 function runIndividualStrategy(data,sig,cfg,type){
 
- const individual={
-  ...sig,
+ const signals={};
 
-  s1:type==='ENTRADA_1'
-   ?sig.s1
-   :sig.s1.map(()=>false),
+ for(const k of Object.keys(sig.signals))
+  signals[k]=k===type?sig.signals[k]:sig.signals[k].map(()=>false);
 
-  s2:type==='ENTRADA_2'
-   ?sig.s2
-   :sig.s2.map(()=>false)
- };
-
- return runBacktest(data,individual,{
-  ...cfg,
-  overlap:false
- });
+ return runBacktest(data,{...sig,signals},{...cfg,overlap:false});
 }
 
 /* =====================================================
@@ -1201,78 +1219,32 @@ function renderIndividualStats(id,result,capital){
    COMPARACIÓN DE ESTRATEGIAS
 ===================================================== */
 
-function renderStrategyComparison(data,r1,r2,combined,cfg){
+function renderStrategyComparison(data,vres,combined,cfg){
 
- const cap=cfg.capital;
+ const cap=cfg.capital,V=cfg.strat.variants;
+ const part=data.slice(combined.first);
+ const labels=part.map(x=>x.date);
+ const buy=part.map(x=>cap*x.close/part[0].close);
 
- renderIndividualStats('strategy1Stats',r1,cap);
- renderIndividualStats('strategy2Stats',r2,cap);
+ $('variantPanels').innerHTML=V.map(v=>`
+  <article class="strategy-panel">
+   <div class="strategy-heading"><h3>${v.label}</h3><span class="strategy-tag">${v.tag}</span></div>
+   <div class="chart"><canvas id="vc_${v.id}"></canvas></div>
+   <div id="vs_${v.id}" class="strategy-stats"></div>
+  </article>`).join('');
 
- const labels=data.slice(combined.first).map(x=>x.date);
-
- const buy=data.slice(combined.first).map(
-  x=>cap*x.close/data[combined.first].close
- );
-
- chart('strategy1Chart','line',labels,[
-
-  {
-   label:'Capital Entrada 1',
-   data:r1.equity,
-   borderColor:colors.green,
-   backgroundColor:colors.green+'15',
-   fill:true,
-   borderWidth:2,
-   pointRadius:0,
-   tension:0
-  }
-
- ]);
-
- chart('strategy2Chart','line',labels,[
-
-  {
-   label:'Capital Entrada 2',
-   data:r2.equity,
-   borderColor:colors.amber,
-   backgroundColor:colors.amber+'15',
-   fill:true,
-   borderWidth:2,
-   pointRadius:0,
-   tension:0
-  }
-
- ]);
+ V.forEach(v=>{
+  renderIndividualStats('vs_'+v.id,vres[v.id],cap);
+  chart('vc_'+v.id,'line',labels,[{
+   label:'Capital '+v.label,data:vres[v.id].equity,
+   borderColor:v.color,backgroundColor:v.color+'15',
+   fill:true,borderWidth:2,pointRadius:0,tension:0
+  }]);
+ });
 
  chart('strategyCompareChart','line',labels,[
-
-  {
-   label:'Entrada 1',
-   data:r1.equity,
-   borderColor:colors.green,
-   borderWidth:2,
-   pointRadius:0,
-   tension:0
-  },
-
-  {
-   label:'Entrada 2',
-   data:r2.equity,
-   borderColor:colors.amber,
-   borderWidth:2,
-   pointRadius:0,
-   tension:0
-  },
-
-  {
-   label:'Comprar y mantener',
-   data:buy,
-   borderColor:'#7795b5',
-   borderWidth:1.5,
-   pointRadius:0,
-   tension:0
-  }
-
+  ...V.map(v=>({label:v.label,data:vres[v.id].equity,borderColor:v.color,borderWidth:2,pointRadius:0,tension:0})),
+  {label:'Comprar y mantener',data:buy,borderColor:'#7795b5',borderWidth:1.5,pointRadius:0,tension:0}
  ]);
 }
 
@@ -1392,7 +1364,7 @@ function render(data,result,cfg){
   plugins:{legend:{display:false}}
  });
 
- const types=['ENTRADA_1','ENTRADA_2'];
+ const types=cfg.strat.variants.map(v=>v.id);
 
  chart('entryChart','bar',types,[
 
@@ -1404,7 +1376,7 @@ function render(data,result,cfg){
      .reduce((a,x)=>a+x.resultado_usd,0)
    ),
 
-   backgroundColor:[colors.green,colors.amber]
+   backgroundColor:cfg.strat.variants.map(v=>v.color)
   }
 
  ],{
@@ -1529,7 +1501,7 @@ function showTrade(number){
  const t=trades.find(x=>x.n===number);
 
  if(!t)return;
- selectedTrade=t;
+selectedTrade=t;$('pineContainer').hidden=true;$('copyPine').disabled=true;
  const fields=[
 
   ['Estrategia',t.tipo],
@@ -1621,6 +1593,7 @@ let selectedTrade = null;
 function generateTradePine(t){
 
  const ticker=$('ticker').value.trim().toUpperCase();
+ const interval=$('interval').value;
 
  const entryTime=Number(t.timestamp_entrada)*1000;
  const exitTime=Number(t.timestamp_salida)*1000;
@@ -1638,62 +1611,29 @@ function generateTradePine(t){
 
  const isOpen=t.motivo_salida==='ABIERTA';
 
- const resultPct=Number(t.resultado*100).toFixed(2);
- const riskReward=Number(t.rr_objetivo).toFixed(2);
-
- const exitLabel=isOpen
-  ?'OPERACIÓN ABIERTA'
-  :'OPERACIÓN CERRADA';
+ const exitLabel=isOpen?'OPERACIÓN ABIERTA':'SALIDA '+t.motivo_salida;
 
  return `//@version=6
-indicator("LONG ${ticker} - Trade #${t.n}", overlay=true, max_lines_count=20, max_labels_count=20, max_boxes_count=10)
+indicator("LONG ${ticker} - Trade #${t.n}", overlay=true, max_lines_count=10, max_labels_count=10)
 
-// =====================================================
-// CONFIGURACIÓN DE LA OPERACIÓN
-// =====================================================
+// ==========================================
+// OPERACIÓN
+// ==========================================
 
-entryTime = input.time(${entryTime}, "Fecha de entrada")
-exitTime = input.time(${exitTime}, "Fecha de salida")
+entryTime = input.time(${entryTime}, "Fecha y hora de entrada")
+exitTime = input.time(${exitTime}, "Fecha y hora de salida")
 
 entryPrice = input.float(${fmtPine(entry)}, "Precio de entrada")
 stopPrice = input.float(${fmtPine(stop)}, "Stop Loss")
 targetPrice = input.float(${fmtPine(target)}, "Take Profit")
 exitPrice = input.float(${fmtPine(exit)}, "Precio de salida")
 
-showLabels = input.bool(true, "Mostrar etiquetas")
-showZones = input.bool(true, "Mostrar zonas de riesgo y beneficio")
-
-// =====================================================
-// COLORES - ESTILO TRADINGVIEW
-// =====================================================
-
-profitColor = color.rgb(8, 153, 129)
-riskColor = color.rgb(242, 54, 69)
-entryColor = color.rgb(41, 98, 255)
-exitColor = color.rgb(255, 152, 0)
-
-profitBg = color.new(profitColor, 82)
-riskBg = color.new(riskColor, 82)
-
-// =====================================================
+// ==========================================
 // DETECCIÓN DE VELAS
-// =====================================================
+// ==========================================
 
 isEntryBar = time >= entryTime and (na(time[1]) or time[1] < entryTime)
 isExitBar = time >= exitTime and (na(time[1]) or time[1] < exitTime)
-
-var int entryBarIndex = na
-var int exitBarIndex = na
-
-var bool tradeStarted = false
-var bool tradeFinished = false
-
-// =====================================================
-// OBJETOS GRÁFICOS
-// =====================================================
-
-var box profitBox = na
-var box riskBox = na
 
 var line entryLine = na
 var line stopLine = na
@@ -1701,303 +1641,98 @@ var line targetLine = na
 var line exitLine = na
 
 var label entryLabel = na
-var label stopLabel = na
-var label targetLabel = na
 var label exitLabel = na
 
-// =====================================================
-// INICIAR OPERACIÓN LONG
-// =====================================================
+var int entryBarIndex = na
+var bool exitDrawn = false
 
-if isEntryBar and not tradeStarted
+// ==========================================
+// DIBUJAR ENTRADA LONG
+// ==========================================
 
-    tradeStarted := true
+if isEntryBar and na(entryLine)
+
     entryBarIndex := bar_index
 
-    // ZONA VERDE: BENEFICIO
-
-    if showZones
-
-        profitBox := box.new(
-             left=bar_index,
-             top=targetPrice,
-             right=bar_index,
-             bottom=entryPrice,
-             bgcolor=profitBg,
-             border_color=color.new(profitColor, 35),
-             border_width=1
-         )
-
-        // ZONA ROJA: RIESGO
-
-        riskBox := box.new(
-             left=bar_index,
-             top=entryPrice,
-             right=bar_index,
-             bottom=stopPrice,
-             bgcolor=riskBg,
-             border_color=color.new(riskColor, 35),
-             border_width=1
-         )
-
-    // LÍNEA DE ENTRADA
-
     entryLine := line.new(
-         x1=bar_index,
-         y1=entryPrice,
-         x2=bar_index + 1,
-         y2=entryPrice,
-         color=entryColor,
-         width=2,
-         style=line.style_solid
+         bar_index, entryPrice,
+         bar_index, entryPrice,
+         color=color.aqua,
+         width=2
      )
-
-    // LÍNEA STOP LOSS
 
     stopLine := line.new(
-         x1=bar_index,
-         y1=stopPrice,
-         x2=bar_index + 1,
-         y2=stopPrice,
-         color=riskColor,
-         width=1,
+         bar_index, stopPrice,
+         bar_index, stopPrice,
+         color=color.red,
+         width=2,
          style=line.style_dashed
      )
-
-    // LÍNEA TAKE PROFIT
 
     targetLine := line.new(
-         x1=bar_index,
-         y1=targetPrice,
-         x2=bar_index + 1,
-         y2=targetPrice,
-         color=profitColor,
-         width=1,
+         bar_index, targetPrice,
+         bar_index, targetPrice,
+         color=color.lime,
+         width=2,
          style=line.style_dashed
      )
 
-    // ETIQUETA DE ENTRADA
+    entryLabel := label.new(
+         bar_index,
+         low,
+         "LONG #${t.n}\\nENTRADA: " + str.tostring(entryPrice, format.mintick),
+         style=label.style_label_up,
+         color=color.aqua,
+         textcolor=color.black,
+         size=size.normal
+     )
 
-    if showLabels
+// ==========================================
+// EXTENDER NIVELES HASTA LA SALIDA
+// ==========================================
 
-        entryLabel := label.new(
-             x=bar_index,
-             y=entryPrice,
-             text="LONG #${t.n}\\nEntrada: " + str.tostring(entryPrice, format.mintick),
-             style=label.style_label_left,
-             color=entryColor,
-             textcolor=color.white,
-             size=size.small
-         )
+if not na(entryLine) and not exitDrawn
 
-// =====================================================
-// EXTENDER ZONAS Y NIVELES
-// =====================================================
+    line.set_x2(entryLine, bar_index)
+    line.set_x2(stopLine, bar_index)
+    line.set_x2(targetLine, bar_index)
 
-if tradeStarted and not tradeFinished
+// ==========================================
+// DIBUJAR SALIDA
+// ==========================================
 
-    // Extender cajas
+if isExitBar and not exitDrawn and not na(entryLine)
 
-    if showZones and not na(profitBox)
+    exitDrawn := true
 
-        box.set_right(profitBox, bar_index)
-
-    if showZones and not na(riskBox)
-
-        box.set_right(riskBox, bar_index)
-
-    // Extender líneas
-
-    if not na(entryLine)
-
-        line.set_x2(entryLine, bar_index)
-
-    if not na(stopLine)
-
-        line.set_x2(stopLine, bar_index)
-
-    if not na(targetLine)
-
-        line.set_x2(targetLine, bar_index)
-
-// =====================================================
-// CERRAR OPERACIÓN
-// =====================================================
-
-if ${!isOpen} and isExitBar and tradeStarted and not tradeFinished
-
-    tradeFinished := true
-    exitBarIndex := bar_index
-
-    // Finalizar zonas
-
-    if showZones and not na(profitBox)
-
-        box.set_right(profitBox, bar_index)
-
-    if showZones and not na(riskBox)
-
-        box.set_right(riskBox, bar_index)
-
-    // Finalizar líneas
-
-    if not na(entryLine)
-
-        line.set_x2(entryLine, bar_index)
-
-    if not na(stopLine)
-
-        line.set_x2(stopLine, bar_index)
-
-    if not na(targetLine)
-
-        line.set_x2(targetLine, bar_index)
-
-    // Línea de salida
+    line.set_x2(entryLine, bar_index)
+    line.set_x2(stopLine, bar_index)
+    line.set_x2(targetLine, bar_index)
 
     exitLine := line.new(
-         x1=bar_index,
-         y1=exitPrice,
-         x2=bar_index + 2,
-         y2=exitPrice,
-         color=exitColor,
-         width=2,
-         style=line.style_solid
+         bar_index, exitPrice,
+         bar_index + 2, exitPrice,
+         color=color.orange,
+         width=2
      )
 
-    // Etiqueta de salida
-
-    if showLabels
-
-        exitLabel := label.new(
-             x=bar_index,
-             y=exitPrice,
-             text="SALIDA\\n" + str.tostring(exitPrice, format.mintick) + "\\nResultado: ${resultPct}%",
-             style=label.style_label_left,
-             color=exitColor,
-             textcolor=color.black,
-             size=size.small
-         )
-
-// =====================================================
-// ETIQUETAS DE STOP Y TARGET
-// =====================================================
-
-if tradeStarted and showLabels and barstate.islast
-
-    if na(stopLabel)
-
-        stopLabel := label.new(
-             x=bar_index + 1,
-             y=stopPrice,
-             text="STOP: " + str.tostring(stopPrice, format.mintick),
-             style=label.style_label_left,
-             color=riskColor,
-             textcolor=color.white,
-             size=size.small
-         )
-
-    else
-
-        label.set_x(stopLabel, bar_index + 1)
-        label.set_y(stopLabel, stopPrice)
-
-    if na(targetLabel)
-
-        targetLabel := label.new(
-             x=bar_index + 1,
-             y=targetPrice,
-             text="TARGET: " + str.tostring(targetPrice, format.mintick),
-             style=label.style_label_left,
-             color=profitColor,
-             textcolor=color.white,
-             size=size.small
-         )
-
-    else
-
-        label.set_x(targetLabel, bar_index + 1)
-        label.set_y(targetLabel, targetPrice)
-
-// =====================================================
-// INFORMACIÓN DE LA OPERACIÓN
-// =====================================================
-
-var table info = table.new(
-     position.top_right,
-     2,
-     5,
-     border_width=1,
-     border_color=color.new(color.gray, 65)
- )
-
-if barstate.islast
-
-    table.cell(
-         info, 0, 0,
-         "LONG #${t.n}",
-         bgcolor=color.new(entryColor, 15),
-         text_color=color.white
+    exitLabel := label.new(
+         bar_index,
+         high,
+         "${exitLabel}\\nPRECIO: " + str.tostring(exitPrice, format.mintick) + "\\nRESULTADO: ${Number(t.resultado*100).toFixed(2)}%",
+         style=label.style_label_down,
+         color=color.orange,
+         textcolor=color.black,
+         size=size.normal
      )
 
-    table.cell(
-         info, 1, 0,
-         "${exitLabel}",
-         bgcolor=color.new(${isOpen?'profitColor':'exitColor'}, 20),
-         text_color=color.white
-     )
+// ==========================================
+// REFERENCIAS VISUALES
+// ==========================================
 
-    table.cell(
-         info, 0, 1,
-         "Entrada",
-         text_color=color.white,
-         bgcolor=color.new(color.gray, 80)
-     )
-
-    table.cell(
-         info, 1, 1,
-         str.tostring(entryPrice, format.mintick),
-         text_color=color.white
-     )
-
-    table.cell(
-         info, 0, 2,
-         "Stop Loss",
-         text_color=color.white,
-         bgcolor=color.new(riskColor, 75)
-     )
-
-    table.cell(
-         info, 1, 2,
-         str.tostring(stopPrice, format.mintick),
-         text_color=color.white
-     )
-
-    table.cell(
-         info, 0, 3,
-         "Take Profit",
-         text_color=color.white,
-         bgcolor=color.new(profitColor, 75)
-     )
-
-    table.cell(
-         info, 1, 3,
-         str.tostring(targetPrice, format.mintick),
-         text_color=color.white
-     )
-
-    table.cell(
-         info, 0, 4,
-         "Resultado",
-         text_color=color.white,
-         bgcolor=color.new(color.gray, 80)
-     )
-
-    table.cell(
-         info, 1, 4,
-         "${isOpen?'ABIERTA':resultPct+'%'}",
-         text_color=${isOpen?'color.white':'(Number(t.resultado)>=0?color.lime:color.red)'}
-     )
+plot(entryPrice, "Entrada LONG", color=color.new(color.aqua, 75), display=display.price_scale)
+plot(stopPrice, "Stop Loss", color=color.new(color.red, 75), display=display.price_scale)
+plot(targetPrice, "Take Profit", color=color.new(color.lime, 75), display=display.price_scale)
 `;
 }
 
@@ -2060,10 +1795,6 @@ async function copyPineScript(){
    EVENTOS DE FILTROS
 ===================================================== */
 
-$('generatePine').onclick=showPineScript;
-
-$('copyPine').onclick=copyPineScript;
-
 $('filterEntry').onchange=()=>drawTable(trades);
 
 $('filterResult').onchange=()=>drawTable(trades);
@@ -2104,7 +1835,8 @@ $('run').onclick=async()=>{
 
    capital:Number($('capital').value),
 
-   window:Math.max(0,Number($('window').value)||0),
+   strat:STRAT(),
+   params:readParams(),
 
    entryMode:$('entryMode').value,
 
@@ -2112,55 +1844,29 @@ $('run').onclick=async()=>{
 
   };
 
-  const sig=calculateSignals(
-   bars,
-   cfg.window,
-   $('deferred').checked
-  );
+  const sig=cfg.strat.compute(bars,cfg.params);
 
   // BACKTEST COMBINADO ORIGINAL
 
   const res=runBacktest(bars,sig,cfg);
 
-  // BACKTEST INDEPENDIENTE ENTRADA 1
+  // UNA SIMULACIÓN INDEPENDIENTE POR CADA ENTRADA DE LA ESTRATEGIA
 
-  const res1=runIndividualStrategy(
-   bars,
-   sig,
-   cfg,
-   'ENTRADA_1'
-  );
+  const vres={};
 
-  // BACKTEST INDEPENDIENTE ENTRADA 2
-
-  const res2=runIndividualStrategy(
-   bars,
-   sig,
-   cfg,
-   'ENTRADA_2'
-  );
+  cfg.strat.variants.forEach(v=>{
+   vres[v.id]=runIndividualStrategy(bars,sig,cfg,v.id);
+  });
 
   trades=res.trades;
   equity=res.equity;
-
-  individualResults={
-   entrada1:res1,
-   entrada2:res2
-  };
+  individualResults=vres;
 
   // VISTAS ORIGINALES
 
   render(bars,res,cfg);
 
-  // NUEVAS VISTAS INDEPENDIENTES
-
-  renderStrategyComparison(
-   bars,
-   res1,
-   res2,
-   res,
-   cfg
-  );
+  renderStrategyComparison(bars,vres,res,cfg);
 
   $('exportXlsx').disabled=false;
   $('exportCsv').disabled=false;
@@ -2244,88 +1950,51 @@ $('exportCsv').onclick=()=>{
 $('exportXlsx').onclick=()=>{
 
  if(!window.XLSX){
-
-  $('status').textContent=
-   'No se pudo cargar la librería Excel. Revisá tu conexión a internet.';
-
+  $('status').textContent='No se pudo cargar la librería Excel. Revisá tu conexión a internet.';
   return;
  }
 
- const wb=XLSX.utils.book_new();
+ const wb=XLSX.utils.book_new(),s=STRAT(),t=$('ticker').value.toUpperCase();
 
  const summary=[
-
   ['Indicador','Valor'],
-
-  ['Ticker',$('ticker').value.toUpperCase()],
-
+  ['Estrategia',s.name],
+  ...Object.entries(readParams()).map(([k,v])=>['Parámetro '+k,v]),
+  ['Ticker',t],
   ['Temporalidad',$('interval').value],
-
   ['Historial',$('period').value],
-
   ['Fuente','Yahoo Finance'],
-
   ['Velas',bars.length],
-
   ['Operaciones',trades.length],
-
   ['Capital inicial',Number($('capital').value)],
-
   ['Capital final',equity.at(-1)],
-
-  ['Retorno neto',trades.reduce(
-   (a,x)=>a+x.resultado_usd,0
-  )],
-
-  ['Entrada 1 - capital final',
-   individualResults.entrada1?.equity.at(-1)],
-
-  ['Entrada 2 - capital final',
-   individualResults.entrada2?.equity.at(-1)],
-
-  ['Entrada 1 - operaciones',
-   individualResults.entrada1?.trades.length],
-
-  ['Entrada 2 - operaciones',
-   individualResults.entrada2?.trades.length]
-
+  ['Retorno neto',trades.reduce((a,x)=>a+x.resultado_usd,0)],
+  ...s.variants.flatMap(v=>[
+   [v.label+' - capital final',individualResults[v.id]?.equity.at(-1)],
+   [v.label+' - operaciones',individualResults[v.id]?.trades.length]
+  ])
  ];
 
- XLSX.utils.book_append_sheet(
-  wb,
-  XLSX.utils.aoa_to_sheet(summary),
-  'Resumen'
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(summary),'Resumen');
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(trades),'Operaciones');
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(bars),'Datos');
+
+ s.variants.forEach(v=>
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(individualResults[v.id].trades),v.label.slice(0,31))
  );
 
- XLSX.utils.book_append_sheet(
-  wb,
-  XLSX.utils.json_to_sheet(trades),
-  'Operaciones'
- );
-
- XLSX.utils.book_append_sheet(
-  wb,
-  XLSX.utils.json_to_sheet(bars),
-  'Datos'
- );
-
- XLSX.utils.book_append_sheet(
-  wb,
-  XLSX.utils.json_to_sheet(individualResults.entrada1.trades),
-  'Entrada 1'
- );
-
- XLSX.utils.book_append_sheet(
-  wb,
-  XLSX.utils.json_to_sheet(individualResults.entrada2.trades),
-  'Entrada 2'
- );
-
- XLSX.writeFile(
-  wb,
-  `backtest_${$('ticker').value.toUpperCase()}.xlsx`
- );
+ XLSX.writeFile(wb,`backtest_${t}_${s.id}.xlsx`);
 };
+
+/* =====================================================
+   INICIO
+===================================================== */
+
+Object.values(STRATEGIES).forEach(s=>$('strategy').add(new Option(s.name,s.id)));
+$('strategy').onchange=renderParams;
+$('generatePine').onclick=showPineScript;
+$('copyPine').onclick=copyPineScript;
+renderParams();
 
 </script>
 </body>
