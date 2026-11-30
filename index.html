@@ -257,6 +257,21 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
  <button id="run">Cargar datos y ejecutar</button>
 </section>
 
+<details class="panel" id="stratManager" style="margin-bottom:14px">
+ <summary style="cursor:pointer;font-weight:700">Mis estrategias · cargar o eliminar</summary>
+ <div class="small" style="margin:10px 0">
+  Pegá el código de una estrategia (o subí un archivo .js) y queda guardada en este navegador, con sus parámetros en la barra. Cargá solo código que entiendas o que te haya dado alguien de confianza.
+ </div>
+ <textarea id="stratCode" spellcheck="false" style="width:100%;min-height:260px;resize:vertical;background:#0b1119;color:#c5e1f5;border:1px solid var(--line);border-radius:8px;padding:14px;font:12px/1.5 monospace"></textarea>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+  <button id="stratLoad" type="button">Cargar estrategia</button>
+  <label class="btn secondary" style="cursor:pointer">Subir archivo .js<input id="stratFile" type="file" accept=".js,.txt" hidden></label>
+  <button id="stratTemplate" type="button" class="secondary">Descargar plantilla</button>
+ </div>
+ <div id="stratMsg" class="small" style="margin-top:8px"></div>
+ <div id="customList" style="margin-top:12px"></div>
+</details>
+
 <section class="note">
  <b>Datos automáticos de Yahoo Finance.</b>
  El programa consulta las velas históricas al ejecutar. Necesitás conexión a Internet; no tenés que descargar archivos ni instalar un servidor. Los datos y el backtest se procesan en este navegador.
@@ -974,6 +989,165 @@ function readParams(){
   o[p.key]=p.type==='checkbox'?e.checked:Math.max(p.min??0,Number(e.value)||0);
  });
  return o;
+}
+
+/* =====================================================
+   ESTRATEGIAS PROPIAS (cargar / guardar / eliminar)
+===================================================== */
+
+const IND={
+ ema,
+ sma(v,n){const o=Array(v.length).fill(NaN);let s=0;for(let i=0;i<v.length;i++){s+=v[i];if(i>=n)s-=v[i-n];if(i>=n-1)o[i]=s/n;}return o;},
+ rsi(v,n=14){
+  const o=Array(v.length).fill(NaN);let g=0,l=0;
+  for(let i=1;i<v.length;i++){
+   const d=v[i]-v[i-1],u=Math.max(d,0),w=Math.max(-d,0);
+   if(i<=n){g+=u;l+=w;if(i===n){g/=n;l/=n;o[i]=l===0?100:100-100/(1+g/l);}}
+   else{g=(g*(n-1)+u)/n;l=(l*(n-1)+w)/n;o[i]=l===0?100:100-100/(1+g/l);}
+  }
+  return o;
+ },
+ atr(d,n=14){
+  const o=Array(d.length).fill(NaN);let a=0;
+  d.forEach((x,i)=>{
+   const tr=i?Math.max(x.high-x.low,Math.abs(x.high-d[i-1].close),Math.abs(x.low-d[i-1].close)):x.high-x.low;
+   if(i<n){a+=tr;if(i===n-1){a/=n;o[i]=a;}}else{a=(a*(n-1)+tr)/n;o[i]=a;}
+  });
+  return o;
+ },
+ highest:(v,n)=>v.map((_,i)=>i<n-1?NaN:Math.max(...v.slice(i-n+1,i+1))),
+ lowest:(v,n)=>v.map((_,i)=>i<n-1?NaN:Math.min(...v.slice(i-n+1,i+1)))
+};
+
+const CUSTOM_KEY='bt_custom_strategies';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+const STRATEGY_TEMPLATE=`// Plantilla de estrategia. Cambiá el id, el nombre y las reglas.
+// 'ind' trae indicadores listos: ema, sma, rsi, atr, highest, lowest.
+// Cada vela de 'd' tiene: open, high, low, close, volume, timestamp.
+
+registerStrategy({
+ id:'ema_rsi',
+ name:'Cruce EMAs + filtro RSI',
+ desc:'EMA rápida cruza sobre la lenta con RSI sobre el mínimo',
+
+ // Estos parámetros aparecen solos en la barra de arriba
+ params:[
+  {key:'fast',label:'EMA RÁPIDA',type:'number',value:20,min:2},
+  {key:'slow',label:'EMA LENTA',type:'number',value:50,min:3},
+  {key:'rsiMin',label:'RSI MÍNIMO',type:'number',value:50,min:0},
+  {key:'atrMult',label:'STOP (x ATR)',type:'number',value:2,min:0.5,step:0.5},
+  {key:'rr',label:'RIESGO/BENEFICIO',type:'number',value:2,min:0.5,step:0.5}
+ ],
+
+ // Cada entrada se simula por separado y se compara
+ variants:[{id:'LONG',label:'LONG',tag:'Cruce con RSI',color:'#a78bfa'}],
+
+ // Devuelve: valid (desde qué vela operar), stop (precio de stop por vela),
+ // signals (true/false por vela y por entrada) y plots (indicadores a dibujar)
+ compute(d,P){
+  const c=d.map(x=>x.close);
+  const f=ind.ema(c,P.fast),s=ind.ema(c,P.slow),r=ind.rsi(c,14),a=ind.atr(d,14);
+  const valid=d.map((_,i)=>i>=Math.max(300,P.slow*3)&&Number.isFinite(s[i])&&Number.isFinite(r[i])&&Number.isFinite(a[i]));
+  return {
+   valid,
+   stop:d.map((x,i)=>x.close-P.atrMult*a[i]),
+   signals:{LONG:d.map((_,i)=>i>0&&valid[i]&&f[i-1]<=s[i-1]&&f[i]>s[i]&&r[i]>=P.rsiMin)},
+   plots:[
+    {name:'EMA '+P.fast,color:'#4da3ff',pane:'price',data:f},
+    {name:'EMA '+P.slow,color:'#f4bd50',pane:'price',data:s},
+    {name:'RSI',color:'#a78bfa',pane:'lower',data:r,ref:50}
+   ]
+  };
+ },
+
+ // Stop y objetivo de cada operación (null = no operar esa señal)
+ exits(type,entry,sl,P){
+  if(!Number.isFinite(sl)||entry<=sl)return null;
+  return {sl,tp:entry+P.rr*(entry-sl),rr:P.rr,extended:false};
+ }
+});
+`;
+
+function validateStrategy(d){
+
+ const bad=m=>{throw Error('Estrategia "'+(d&&d.id)+'": '+m);};
+
+ if(!d||!/^[A-Za-z0-9_]+$/.test(d.id||''))bad('falta "id" (solo letras, números y _).');
+ if(!d.name)bad('falta "name".');
+ if(!Array.isArray(d.params))bad('"params" debe ser una lista (puede estar vacía).');
+ if(!Array.isArray(d.variants)||!d.variants.length)bad('"variants" necesita al menos una entrada.');
+ if(typeof d.compute!=='function'||typeof d.exits!=='function')bad('faltan las funciones compute y exits.');
+
+ d.desc=d.desc||'';
+ d.variants.forEach(v=>{v.label=v.label||v.id;v.tag=v.tag||'';v.color=v.color||'#a78bfa';});
+
+ // Prueba con velas sintéticas para detectar errores antes de usarla
+ const P={};d.params.forEach(q=>P[q.key]=q.value);
+ const test=[];let px=100;
+ for(let i=0;i<600;i++){
+  const o=px;px*=1+Math.sin(i/30)*0.01+Math.cos(i*1.7)*0.006;
+  test.push({timestamp:i*86400,open:o,close:px,high:Math.max(o,px)*1.005,low:Math.min(o,px)*0.995,volume:1});
+ }
+
+ let r;
+ try{r=d.compute(test,P);}catch(e){bad('compute falló con datos de prueba: '+e.message);}
+
+ if(!r||!Array.isArray(r.valid)||!Array.isArray(r.stop)||r.valid.length!==test.length||r.stop.length!==test.length)
+  bad('compute debe devolver {valid, stop, signals} con un valor por vela.');
+
+ d.variants.forEach(v=>{
+  if(!r.signals||!Array.isArray(r.signals[v.id])||r.signals[v.id].length!==test.length)
+   bad('falta signals.'+v.id+' (un true/false por vela).');
+ });
+
+ try{d.exits(d.variants[0].id,100,95,P);}catch(e){bad('exits falló: '+e.message);}
+}
+
+function loadStrategyCode(code){
+
+ const defs=[];
+ new Function('registerStrategy','ind',code)(d=>defs.push(d),IND);
+
+ if(!defs.length)throw Error('El código no llama a registerStrategy({...}).');
+
+ defs.forEach(validateStrategy);
+
+ defs.forEach(d=>{
+  if(STRATEGIES[d.id]&&!STRATEGIES[d.id].custom)
+   throw Error('El id "'+d.id+'" ya lo usa una estrategia incorporada. Cambiá el id.');
+ });
+
+ defs.forEach(d=>{d.custom=true;d.code=code;STRATEGIES[d.id]=d;});
+
+ return defs;
+}
+
+function saveCustom(){
+ const codes=[...new Set(Object.values(STRATEGIES).filter(s=>s.custom).map(s=>s.code))];
+ try{localStorage.setItem(CUSTOM_KEY,JSON.stringify(codes));}catch(e){}
+}
+
+function renderCustomList(){
+ const c=Object.values(STRATEGIES).filter(s=>s.custom);
+ $('customList').innerHTML=c.length
+  ?c.map(s=>'<div style="display:flex;gap:10px;align-items:center;margin:6px 0"><span>★ <b>'+esc(s.name)+'</b> <span class="small">('+esc(s.id)+')</span></span><button type="button" class="secondary" data-del="'+esc(s.id)+'">Eliminar</button></div>').join('')
+  :'<div class="small">Todavía no cargaste estrategias propias.</div>';
+ document.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{
+  const code=STRATEGIES[b.dataset.del].code;
+  Object.keys(STRATEGIES).forEach(k=>{if(STRATEGIES[k].code===code)delete STRATEGIES[k];});
+  saveCustom();
+  refreshStrategySelect();
+ });
+}
+
+function refreshStrategySelect(select){
+ const cur=select||$('strategy').value;
+ $('strategy').innerHTML='';
+ Object.values(STRATEGIES).forEach(s=>$('strategy').add(new Option(s.name+(s.custom?' ★':''),s.id)));
+ if(STRATEGIES[cur])$('strategy').value=cur;
+ renderParams();
+ renderCustomList();
 }
 
 /* =====================================================
@@ -2294,7 +2468,40 @@ $('exportXlsx').onclick=()=>{
    INICIO
 ===================================================== */
 
-Object.values(STRATEGIES).forEach(s=>$('strategy').add(new Option(s.name,s.id)));
+try{
+ JSON.parse(localStorage.getItem(CUSTOM_KEY)||'[]').forEach(c=>{
+  try{loadStrategyCode(c);}catch(e){console.warn('Estrategia guardada inválida:',e.message);}
+ });
+}catch(e){}
+refreshStrategySelect();
+$('stratCode').value=STRATEGY_TEMPLATE;
+
+$('stratLoad').onclick=()=>{
+ try{
+  const defs=loadStrategyCode($('stratCode').value);
+  saveCustom();
+  refreshStrategySelect(defs[0].id);
+  $('stratMsg').textContent='✔ Cargada: '+defs.map(d=>d.name).join(', ')+'. Ya está elegida en el selector «Estrategia».';
+ }catch(e){
+  $('stratMsg').textContent='✖ '+e.message;
+ }
+};
+
+$('stratFile').onchange=async e=>{
+ const f=e.target.files[0];
+ if(!f)return;
+ $('stratCode').value=await f.text();
+ $('stratLoad').click();
+ e.target.value='';
+};
+
+$('stratTemplate').onclick=()=>{
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([STRATEGY_TEMPLATE],{type:'text/javascript'}));
+ a.download='estrategia_plantilla.js';
+ a.click();
+ URL.revokeObjectURL(a.href);
+};
 $('strategy').onchange=renderParams;
 $('generatePine').onclick=showPineScript;
 $('openOM').onclick=()=>showWrunScript(true);
