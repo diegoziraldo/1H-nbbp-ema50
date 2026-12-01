@@ -1842,7 +1842,7 @@ function drawTradeChart(t){
   layout:{background:{color:'transparent'},textColor:'#9fb3c8'},
   grid:{vertLines:{color:'rgba(120,140,170,.10)'},horzLines:{color:'rgba(120,140,170,.10)'}},
   timeScale:{timeVisible:!['1d','1wk','1mo'].includes($('interval').value),borderColor:'#2a3a50'},
-  rightPriceScale:{borderColor:'#2a3a50'}
+  rightPriceScale:{borderColor:'#2a3a50',minimumWidth:80}
  });
 
  tvSeries=tvChart.addCandlestickSeries({
@@ -1874,7 +1874,8 @@ function drawTradeChart(t){
 
  const plots=(lastSig&&lastSig.plots)||[];
  const lower=plots.filter(q=>q.pane==='lower');
- const mk=q=>arr.map(c=>({time:c.time,value:q.data[tIdx.get(c.time)]})).filter(d=>Number.isFinite(d.value));
+ const mk=(q,keepAll)=>arr.map(c=>({time:c.time,value:q.data[tIdx.get(c.time)]})).filter(d=>keepAll||Number.isFinite(d.value));
+ const mkAll=q=>arr.map(c=>{const v=q.data[tIdx.get(c.time)];return Number.isFinite(v)?{time:c.time,value:v}:{time:c.time};});
  const base={
   layout:{background:{color:'transparent'},textColor:'#9fb3c8'},
   grid:{vertLines:{color:'rgba(120,140,170,.10)'},horzLines:{color:'rgba(120,140,170,.10)'}},
@@ -1898,7 +1899,7 @@ function drawTradeChart(t){
   const l2=[];
   lower.forEach(q=>{
    const s=tvChart2.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:false});
-   s.setData(mk(q));
+   s.setData(mkAll(q));
    if(q.ref!==undefined)s.createPriceLine({price:q.ref,color:'#64748b',lineWidth:1,lineStyle:2,axisLabelVisible:false});
    l2.push({s,name:q.name,color:q.color});
   });
