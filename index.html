@@ -1064,6 +1064,8 @@ registerStrategy({
 
  // params acepta type:'number', 'checkbox' o 'select' (con options:[{value,label}]).
  // Cada entrada se simula por separado y se compara.
+ // Salida por señal: variants con exitReason:'TEXTO', compute devuelve exitSignals:{ID:[true/false por vela]}
+ // y exits devuelve tp:null (sin objetivo fijo, solo stop + señal).
  // Para ventas agregá side:'short' (en exits: stop ARRIBA y objetivo ABAJO del precio)
  variants:[{id:'LONG',label:'LONG',tag:'Cruce con RSI',color:'#a78bfa'}],
 
@@ -1184,6 +1186,9 @@ function runBacktest(data,sig,cfg){
  let positions=[],pending=[],closed=[],eq=[],inpos=[];
 
  const fee=(cfg.fee||0)/100,slip=(cfg.slip||0)/100,alloc=(cfg.alloc||100)/100;
+ const xs=sig.exitSignals||{};
+ let pendingExit=new Set();
+ const exitReason=t=>cfg.strat.variants.find(v=>v.id===t)?.exitReason||'SEÑAL DE SALIDA';
  const dirOf=t=>cfg.strat.variants.find(v=>v.id===t)?.side==='short'?-1:1;
  const mark=price=>cash+positions.reduce((a,p)=>a+p.dir*p.shares*price,0);
 
@@ -1200,7 +1205,7 @@ function runBacktest(data,sig,cfg){
   cash-=dir*shares*entry+shares*entry*fee;
 
   positions.push({
-   type,dir,si,ei:i,entry,sl:ex.sl,tp:ex.tp,shares,rr:ex.rr,extended:ex.extended,
+   type,dir,si,ei:i,entry,sl:ex.sl,tp:ex.tp==null?null:ex.tp,shares,rr:ex.rr,extended:ex.extended,
    fee:shares*entry*fee,
    hh:si===i?entry:data[i].high,
    ll:si===i?entry:data[i].low,
@@ -1233,6 +1238,7 @@ function runBacktest(data,sig,cfg){
    entrada:p.entry,
    stop:p.sl,
    target:p.tp,
+   sin_target:p.tp==null,
    salida:px,
    resultado:pnl/(p.shares*p.entry),
    resultado_usd:pnl,
@@ -1266,9 +1272,19 @@ function runBacktest(data,sig,cfg){
    p.ll=Math.min(p.ll,b.low);
 
    if(p.dir*(b.open-p.sl)<=0)close(p,i,b.open,'STOP LOSS GAP');
-   else if(p.dir*(b.open-p.tp)>=0)close(p,i,b.open,'TAKE PROFIT GAP');
+   else if(pendingExit.has(p.type))close(p,i,b.open,exitReason(p.type));
+   else if(p.tp!=null&&p.dir*(b.open-p.tp)>=0)close(p,i,b.open,'TAKE PROFIT GAP');
    else if(p.dir>0?b.low<=p.sl:b.high>=p.sl)close(p,i,p.sl,'STOP LOSS');
-   else if(p.dir>0?b.high>=p.tp:b.low<=p.tp)close(p,i,p.tp,'TAKE PROFIT');
+   else if(p.tp!=null&&(p.dir>0?b.high>=p.tp:b.low<=p.tp))close(p,i,p.tp,'TAKE PROFIT');
+  }
+
+  pendingExit=new Set();
+
+  for(const t of Object.keys(xs)){
+   if(!xs[t]?.[i])continue;
+   if(cfg.entryMode==='close'||i===data.length-1){
+    for(const p of [...positions])if(p.type===t)close(p,i,b.close,exitReason(t));
+   }else pendingExit.add(t);
   }
 
   if(sig.valid[i]){
@@ -1749,7 +1765,7 @@ selectedTrade=t;$('wrunContainer').hidden=true;$('pineContainer').hidden=true;$(
 
   ['Stop Loss',fmt(t.stop,4)],
 
-  ['Take Profit',fmt(t.target,4)],
+  ['Take Profit',t.target!=null?fmt(t.target,4):'Sin objetivo fijo'],
 
   ['Precio de salida',fmt(t.salida,4)],
 
@@ -1842,7 +1858,7 @@ function drawTradeChart(t){
  const el=$('tradeChart');
  const sec=x=>{x=Number(x);return x>1e11?Math.round(x/1000):x;};
 
- const lo=Math.min(t.stop,t.entrada),hi=Math.max(t.target,t.entrada,t.salida);
+ const lo=Math.min(t.stop,t.entrada),hi=Math.max(t.target??0,t.entrada,t.salida);
 
  tvChart=LightweightCharts.createChart(el,{
   width:el.clientWidth,
@@ -1948,11 +1964,12 @@ function drawTradeChart(t){
   if(d)$('tradeLegend').textContent='O '+fmt(d.open,4)+'  H '+fmt(d.high,4)+'  L '+fmt(d.low,4)+'  C '+fmt(d.close,4)+tvLines.map(x=>{const v=p.seriesData.get(x.s);return v?'   '+x.name+' '+fmt(v.value,4):'';}).join('');
  });
 
- const rr=Math.abs(t.entrada-t.stop)>0?Math.abs(t.target-t.entrada)/Math.abs(t.entrada-t.stop):0;
- const tp=(t.target/t.entrada-1)*100,sl=(t.stop/t.entrada-1)*100;
+ const tgt=t.target!=null?t.target:Math.max(t.salida,t.entrada);
+ const rr=Math.abs(t.entrada-t.stop)>0?Math.abs(tgt-t.entrada)/Math.abs(t.entrada-t.stop):0;
+ const tp=(tgt/t.entrada-1)*100,sl=(t.stop/t.entrada-1)*100;
 
  $('tradeOverlay').innerHTML=
-  '<div id="ov_p" class="ovbox" style="background:rgba(8,153,129,.22);border:1px solid #089981">Objetivo '+fmt(t.target,4)+' ('+(tp>=0?'+':'')+tp.toFixed(2)+'%)\nR/R '+rr.toFixed(2)+'</div>'+
+  '<div id="ov_p" class="ovbox" style="background:rgba(8,153,129,.22);border:1px solid #089981">'+(t.target==null?(tgt>t.entrada?'Salida '+fmt(tgt,4)+' (+'+tp.toFixed(2)+'%)':''):'Objetivo '+fmt(tgt,4)+' ('+(tp>=0?'+':'')+tp.toFixed(2)+'%)\nR/R '+rr.toFixed(2))+'</div>'+
   '<div id="ov_l" class="ovbox" style="background:rgba(242,54,69,.22);border:1px solid #F23645">Stop '+fmt(t.stop,4)+' ('+sl.toFixed(2)+'%)</div>'+
   '<div id="ov_e" style="position:absolute;height:0;border-top:1px solid #787B86"></div>'+
   '<div id="ov_x" class="ovbox" style="padding:3px 7px;border-radius:4px;background:'+(t.resultado>=0?'#089981':'#F23645')+'">'+t.motivo_salida+'\n'+pct(t.resultado)+'</div>';
@@ -1977,7 +1994,7 @@ function updateOverlay(){
  const t=tvTrade,ts=tvChart.timeScale();
  const x1=ts.timeToCoordinate(tvIdx.e),x2raw=ts.timeToCoordinate(tvIdx.x);
  const y=p=>tvSeries.priceToCoordinate(p);
- const yT=y(t.target),yE=y(t.entrada),yS=y(t.stop),yX=y(t.salida);
+ const yT=y(t.target!=null?t.target:Math.max(t.salida,t.entrada)),yE=y(t.entrada),yS=y(t.stop),yX=y(t.salida);
  const show=x1!==null&&x2raw!==null&&yT!==null&&yE!==null&&yS!==null;
 
  ['ov_p','ov_l','ov_e','ov_x'].forEach(id=>{
@@ -2014,7 +2031,7 @@ window.addEventListener('resize',()=>{
 ===================================================== */
 
 function generateTradeWrun(t){
- if(t.side==='short')throw Error('La exportación a OpenMarket está disponible solo para operaciones largas.');
+ if(t.side==='short'||t.target==null)throw Error('La exportación está disponible solo para operaciones largas con objetivo fijo.');
 
  const ticker=$('ticker').value.trim().toUpperCase();
  const sec=x=>{x=Number(x);return x>1e11?Math.round(x/1000):x;};
@@ -2222,7 +2239,7 @@ if not drawn and not na(eIdx) and (time >= exitTime or barstate.islast)
 }
 
 function showPineScript(){
- if(selectedTrade&&selectedTrade.side==='short'){$('pineContainer').hidden=false;$('pineStatus').textContent='La exportación a TradingView está disponible solo para operaciones largas.';return;}
+ if(selectedTrade&&(selectedTrade.side==='short'||selectedTrade.target==null)){$('pineContainer').hidden=false;$('pineStatus').textContent='La exportación a TradingView está disponible solo para operaciones largas con objetivo fijo.';return;}
 
 
  if(!selectedTrade)return;
