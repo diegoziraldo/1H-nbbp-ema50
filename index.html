@@ -240,6 +240,18 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
   <span>CAPITAL INICIAL USD</span>
   <input id="capital" type="number" min="1" value="10000">
  </div>
+ <div class="field">
+  <span>COMISIÓN % POR LADO</span>
+  <input id="fee" type="number" min="0" step="0.01" value="0">
+ </div>
+ <div class="field">
+  <span>SLIPPAGE %</span>
+  <input id="slip" type="number" min="0" step="0.01" value="0">
+ </div>
+ <div class="field">
+  <span>% CAPITAL POR OPERACIÓN</span>
+  <input id="alloc" type="number" min="1" max="100" value="100">
+ </div>
 
  <div class="field">
   <span>MODO DE ENTRADA</span>
@@ -256,6 +268,14 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 
  <button id="run">Cargar datos y ejecutar</button>
 </section>
+
+<details class="panel" id="batchPanel" style="margin-bottom:14px">
+ <summary style="cursor:pointer;font-weight:700">Comparar activos · misma estrategia en varios tickers</summary>
+ <div class="small" style="margin:10px 0">Usa la estrategia, los parámetros, la temporalidad, el historial y los costos que tengas elegidos arriba. Máximo 15 tickers.</div>
+ <div class="field"><span>TICKERS (separados por coma)</span><input id="batchTickers" value="SPY, QQQ, GLD, BTC-USD, NVDA, KO"></div>
+ <button id="batchRun" type="button" style="margin-top:10px">Ejecutar en todos</button>
+ <div id="batchOut" style="margin-top:12px;overflow-x:auto"></div>
+</details>
 
 <details class="panel" id="stratManager" style="margin-bottom:14px">
  <summary style="cursor:pointer;font-weight:700">Mis estrategias · cargar o eliminar</summary>
@@ -975,6 +995,8 @@ function renderParams(){
  $('subtitle').textContent=s.name+' · '+s.desc+' · Motor ejecutado en tu navegador';
  $('strategyParams').innerHTML=s.params.map(p=>p.type==='checkbox'
   ?`<label class="check"><input id="p_${p.key}" type="checkbox" ${p.value?'checked':''}>${p.label}</label>`
+  :p.type==='select'
+  ?`<div class="field"><span>${p.label}</span><select id="p_${p.key}">${p.options.map(o=>`<option value="${o.value}" ${o.value===p.value?'selected':''}>${o.label}</option>`).join('')}</select></div>`
   :`<div class="field"><span>${p.label}</span><input id="p_${p.key}" type="number" min="${p.min??0}" step="${p.step??1}" value="${p.value}"></div>`
  ).join('');
  $('filterEntry').innerHTML='<option value="">Todas las entradas</option>'+
@@ -986,7 +1008,7 @@ function readParams(){
  const o={};
  STRAT().params.forEach(p=>{
   const e=$('p_'+p.key);
-  o[p.key]=p.type==='checkbox'?e.checked:Math.max(p.min??0,Number(e.value)||0);
+  o[p.key]=p.type==='checkbox'?e.checked:p.type==='select'?e.value:Math.max(p.min??0,Number(e.value)||0);
  });
  return o;
 }
@@ -1040,7 +1062,9 @@ registerStrategy({
   {key:'rr',label:'RIESGO/BENEFICIO',type:'number',value:2,min:0.5,step:0.5}
  ],
 
- // Cada entrada se simula por separado y se compara
+ // params acepta type:'number', 'checkbox' o 'select' (con options:[{value,label}]).
+ // Cada entrada se simula por separado y se compara.
+ // Para ventas agregá side:'short' (en exits: stop ARRIBA y objetivo ABAJO del precio)
  variants:[{id:'LONG',label:'LONG',tag:'Cruce con RSI',color:'#a78bfa'}],
 
  // Devuelve: valid (desde qué vela operar), stop (precio de stop por vela),
@@ -1157,31 +1181,27 @@ function refreshStrategySelect(select){
 function runBacktest(data,sig,cfg){
 
  let cash=cfg.capital;
-
  let positions=[],pending=[],closed=[],eq=[],inpos=[];
 
- const fee=0,slip=0;
-
- const mark=price=>
-  cash+positions.reduce((a,p)=>a+p.shares*price,0);
+ const fee=(cfg.fee||0)/100,slip=(cfg.slip||0)/100,alloc=(cfg.alloc||100)/100;
+ const dirOf=t=>cfg.strat.variants.find(v=>v.id===t)?.side==='short'?-1:1;
+ const mark=price=>cash+positions.reduce((a,p)=>a+p.dir*p.shares*price,0);
 
  function open(type,si,i,raw){
 
-  let entry=raw*(1+slip);
+  const dir=dirOf(type),entry=raw*(1+dir*slip);
   const ex=cfg.strat.exits(type,entry,sig.stop[si],cfg.params);
-  if(!ex)return;
-  let sl=ex.sl,tp=ex.tp,rr=ex.rr,extended=ex.extended;
 
-  let base=mark(raw);
+  if(!ex||!Number.isFinite(ex.sl)||(dir>0?!(ex.sl<entry):!(ex.sl>entry)))return;
 
-  let shares=base/(entry*(1+fee));
-
+  const shares=mark(raw)*alloc/(entry*(1+fee));
   if(!(shares>0))return;
 
-  cash-=shares*entry;
+  cash-=dir*shares*entry+shares*entry*fee;
 
   positions.push({
-   type,si,ei:i,entry,sl,tp,shares,rr,extended,
+   type,dir,si,ei:i,entry,sl:ex.sl,tp:ex.tp,shares,rr:ex.rr,extended:ex.extended,
+   fee:shares*entry*fee,
    hh:si===i?entry:data[i].high,
    ll:si===i?entry:data[i].low,
    sim:positions.length+1
@@ -1190,15 +1210,15 @@ function runBacktest(data,sig,cfg){
 
  function close(p,i,price,reason){
 
-  let at=positions.indexOf(p);
-
+  const at=positions.indexOf(p);
   if(at<0)return;
-
   positions.splice(at,1);
 
-  let pnl=p.shares*(price-p.entry);
+  const px=price*(1-p.dir*slip);
+  const exitFee=p.shares*px*fee;
+  const pnl=p.dir*p.shares*(px-p.entry)-p.fee-exitFee;
 
-  cash+=p.shares*price;
+  cash+=p.dir*p.shares*px-exitFee;
 
   closed.push({
    n:0,
@@ -1206,22 +1226,23 @@ function runBacktest(data,sig,cfg){
    timestamp_entrada:data[p.ei].timestamp,
    timestamp_salida:data[i].timestamp,
    tipo:p.type,
+   side:p.dir>0?'long':'short',
    fecha_senal:data[p.si].date,
    fecha_entrada:data[p.ei].date,
    fecha_salida:data[i].date,
    entrada:p.entry,
    stop:p.sl,
    target:p.tp,
-   salida:price,
+   salida:px,
    resultado:pnl/(p.shares*p.entry),
    resultado_usd:pnl,
    motivo_salida:reason,
    rr_objetivo:p.rr,
    target_estirado_5pct:p.extended,
-   riesgo_pct:(p.entry-p.sl)/p.entry,
+   riesgo_pct:Math.abs(p.entry-p.sl)/p.entry,
    acciones:p.shares,
-   mfe:p.hh/p.entry-1,
-   mae:p.ll/p.entry-1,
+   mfe:p.dir>0?p.hh/p.entry-1:1-p.ll/p.entry,
+   mae:p.dir>0?p.ll/p.entry-1:1-p.hh/p.entry,
    duracion_barras:i-p.ei,
    posiciones_simultaneas:p.sim,
    _entry_i:p.ei
@@ -1231,29 +1252,23 @@ function runBacktest(data,sig,cfg){
  for(let i=0;i<data.length;i++){
 
   for(const q of pending){
-
    if(cfg.overlap||!positions.length)
     open(q.type,q.si,i,data[i].open);
   }
 
   pending=[];
 
+  const b=data[i];
+
   for(const p of [...positions]){
 
-   p.hh=Math.max(p.hh,data[i].high);
-   p.ll=Math.min(p.ll,data[i].low);
+   p.hh=Math.max(p.hh,b.high);
+   p.ll=Math.min(p.ll,b.low);
 
-   if(data[i].open<=p.sl)
-    close(p,i,data[i].open,'STOP LOSS GAP');
-
-   else if(data[i].open>=p.tp)
-    close(p,i,data[i].open,'TAKE PROFIT GAP');
-
-   else if(data[i].low<=p.sl)
-    close(p,i,p.sl,'STOP LOSS');
-
-   else if(data[i].high>=p.tp)
-    close(p,i,p.tp,'TAKE PROFIT');
+   if(p.dir*(b.open-p.sl)<=0)close(p,i,b.open,'STOP LOSS GAP');
+   else if(p.dir*(b.open-p.tp)>=0)close(p,i,b.open,'TAKE PROFIT GAP');
+   else if(p.dir>0?b.low<=p.sl:b.high>=p.sl)close(p,i,p.sl,'STOP LOSS');
+   else if(p.dir>0?b.high>=p.tp:b.low<=p.tp)close(p,i,p.tp,'TAKE PROFIT');
   }
 
   if(sig.valid[i]){
@@ -1262,17 +1277,14 @@ function runBacktest(data,sig,cfg){
    let types=cfg.overlap?hit:(!positions.length?hit.slice(0,1):[]);
 
    for(const type of types){
-
     if(cfg.entryMode==='close'||i===data.length-1)
      open(type,i,i,data[i].close);
-
     else
      pending.push({type,si:i});
    }
   }
 
   inpos[i]=positions.length;
-
   eq[i]=mark(data[i].close);
  }
 
@@ -1286,11 +1298,7 @@ function runBacktest(data,sig,cfg){
  return {
   trades:closed
    .sort((a,b)=>a._entry_i-b._entry_i||a.tipo.localeCompare(b.tipo))
-   .map((x,i)=>{
-    x.n=i+1;
-    delete x._entry_i;
-    return x;
-   }),
+   .map((x,i)=>{x.n=i+1;delete x._entry_i;return x;}),
   equity:eq.slice(first),
   inpos:inpos.slice(first),
   first
@@ -1940,11 +1948,11 @@ function drawTradeChart(t){
   if(d)$('tradeLegend').textContent='O '+fmt(d.open,4)+'  H '+fmt(d.high,4)+'  L '+fmt(d.low,4)+'  C '+fmt(d.close,4)+tvLines.map(x=>{const v=p.seriesData.get(x.s);return v?'   '+x.name+' '+fmt(v.value,4):'';}).join('');
  });
 
- const rr=(t.entrada-t.stop)>0?(t.target-t.entrada)/(t.entrada-t.stop):0;
+ const rr=Math.abs(t.entrada-t.stop)>0?Math.abs(t.target-t.entrada)/Math.abs(t.entrada-t.stop):0;
  const tp=(t.target/t.entrada-1)*100,sl=(t.stop/t.entrada-1)*100;
 
  $('tradeOverlay').innerHTML=
-  '<div id="ov_p" class="ovbox" style="background:rgba(8,153,129,.22);border:1px solid #089981">Objetivo '+fmt(t.target,4)+' (+'+tp.toFixed(2)+'%)\nR/R '+rr.toFixed(2)+'</div>'+
+  '<div id="ov_p" class="ovbox" style="background:rgba(8,153,129,.22);border:1px solid #089981">Objetivo '+fmt(t.target,4)+' ('+(tp>=0?'+':'')+tp.toFixed(2)+'%)\nR/R '+rr.toFixed(2)+'</div>'+
   '<div id="ov_l" class="ovbox" style="background:rgba(242,54,69,.22);border:1px solid #F23645">Stop '+fmt(t.stop,4)+' ('+sl.toFixed(2)+'%)</div>'+
   '<div id="ov_e" style="position:absolute;height:0;border-top:1px solid #787B86"></div>'+
   '<div id="ov_x" class="ovbox" style="padding:3px 7px;border-radius:4px;background:'+(t.resultado>=0?'#089981':'#F23645')+'">'+t.motivo_salida+'\n'+pct(t.resultado)+'</div>';
@@ -2006,6 +2014,7 @@ window.addEventListener('resize',()=>{
 ===================================================== */
 
 function generateTradeWrun(t){
+ if(t.side==='short')throw Error('La exportación a OpenMarket está disponible solo para operaciones largas.');
 
  const ticker=$('ticker').value.trim().toUpperCase();
  const sec=x=>{x=Number(x);return x>1e11?Math.round(x/1000):x;};
@@ -2213,6 +2222,8 @@ if not drawn and not na(eIdx) and (time >= exitTime or barstate.islast)
 }
 
 function showPineScript(){
+ if(selectedTrade&&selectedTrade.side==='short'){$('pineContainer').hidden=false;$('pineStatus').textContent='La exportación a TradingView está disponible solo para operaciones largas.';return;}
+
 
  if(!selectedTrade)return;
 
@@ -2312,6 +2323,9 @@ $('run').onclick=async()=>{
   const cfg={
 
    capital:Number($('capital').value),
+   fee:Number($('fee').value)||0,
+   slip:Number($('slip').value)||0,
+   alloc:Math.min(100,Math.max(1,Number($('alloc').value)||100)),
 
    strat:STRAT(),
    params:readParams(),
@@ -2506,6 +2520,36 @@ $('stratTemplate').onclick=()=>{
 $('strategy').onchange=renderParams;
 $('generatePine').onclick=showPineScript;
 $('openOM').onclick=()=>showWrunScript(true);
+$('batchRun').onclick=async()=>{
+ const list=$('batchTickers').value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean).slice(0,15);
+ if(!list.length)return;
+ const orig=$('ticker').value,strat=STRAT(),params=readParams();
+ const cfg={
+  capital:Number($('capital').value),strat,params,
+  entryMode:$('entryMode').value,overlap:$('overlap').checked,
+  fee:Number($('fee').value)||0,slip:Number($('slip').value)||0,
+  alloc:Math.min(100,Math.max(1,Number($('alloc').value)||100))
+ };
+ const rows=[];
+ $('batchRun').disabled=true;
+ for(const [k,t] of list.entries()){
+  $('batchOut').textContent='Procesando '+t+' ('+(k+1)+'/'+list.length+')…';
+  try{
+   $('ticker').value=t;
+   const L=await loadYahooBars();
+   const r=runBacktest(L.bars,strat.compute(L.bars,params),cfg);
+   const s=stats(r.trades,cfg.capital,r.equity),b=L.bars.slice(r.first);
+   rows.push({t,n:r.trades.length,ret:r.equity.at(-1)/cfg.capital-1,bh:b.at(-1).close/b[0].close-1,dd:s.maxdd,win:s.win,pf:s.pf});
+  }catch(e){rows.push({t,err:e.message});}
+ }
+ $('ticker').value=orig;
+ $('batchRun').disabled=false;
+ const col=v=>'<td style="color:'+(v>=0?'#2dd4bf':'#f23645')+'">'+pct(v)+'</td>';
+ $('batchOut').innerHTML='<table><thead><tr><th>Ticker</th><th>Operaciones</th><th>Retorno</th><th>Comprar y mantener</th><th>Máx. drawdown</th><th>% ganadoras</th><th>Factor de beneficio</th></tr></thead><tbody>'+
+  rows.map(x=>x.err?'<tr><td>'+esc(x.t)+'</td><td colspan="6" class="small">'+esc(x.err)+'</td></tr>'
+   :'<tr><td>'+esc(x.t)+'</td><td>'+x.n+'</td>'+col(x.ret)+col(x.bh)+'<td>'+pct(x.dd)+'</td><td>'+pct(x.win)+'</td><td>'+(Number.isFinite(x.pf)?x.pf.toFixed(2):'∞')+'</td></tr>').join('')+
+  '</tbody></table>';
+};
 $('prevTrade').onclick=()=>stepTrade(-1);
 $('nextTrade').onclick=()=>stepTrade(1);
 $('fitTrade').onclick=()=>{if(tvChart&&tvFit)tvChart.timeScale().setVisibleLogicalRange(tvFit);};
