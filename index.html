@@ -230,6 +230,14 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
  </div>
 
  <div class="field">
+  <span>FUENTE DE DATOS</span>
+  <select id="source">
+   <option value="yahoo">Yahoo Finance</option>
+   <option value="alpaca">Alpaca (EE.UU., desde 2016)</option>
+  </select>
+ </div>
+
+ <div class="field">
   <span>ESTRATEGIA</span>
   <select id="strategy"></select>
  </div>
@@ -268,6 +276,21 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
 
  <button id="run">Cargar datos y ejecutar</button>
 </section>
+
+<details class="panel" id="alpacaPanel" style="margin-bottom:14px">
+ <summary style="cursor:pointer;font-weight:700">Alpaca · claves y proxy (historial desde 2016)</summary>
+ <div class="small" style="margin:10px 0">
+  Creá una cuenta gratis en alpaca.markets (la de simulación alcanza), generá tus claves de API y pegalas acá. Se guardan solo en este navegador. Después elegí «Alpaca» en «Fuente de datos». Si el navegador bloquea la conexión (CORS), usá el proxy opcional: el archivo alpaca_proxy_worker.js trae el código para un Cloudflare Worker gratuito.
+ </div>
+ <div class="toolbar" style="display:flex;gap:10px;flex-wrap:wrap">
+  <div class="field"><span>API KEY ID</span><input id="alpKey" autocomplete="off" spellcheck="false"></div>
+  <div class="field"><span>SECRET KEY</span><input id="alpSecret" type="password" autocomplete="off"></div>
+  <div class="field"><span>FEED</span><select id="alpFeed"><option value="sip">SIP (todo el mercado)</option><option value="iex">IEX (parcial)</option></select></div>
+  <div class="field"><span>PROXY (OPCIONAL)</span><input id="alpProxy" placeholder="https://mi-proxy.workers.dev"></div>
+ </div>
+ <button id="alpSave" type="button" style="margin-top:10px">Guardar</button>
+ <span id="alpMsg" class="small" style="margin-left:10px"></span>
+</details>
 
 <details class="panel" id="batchPanel" style="margin-bottom:14px">
  <summary style="cursor:pointer;font-weight:700">Comparar activos · misma estrategia en varios tickers</summary>
@@ -800,6 +823,136 @@ async function loadYahooBars(){
   currency:meta.currency||''
  };
 }
+
+/* =====================================================
+   ALPACA (acciones y ETF de EE.UU., historial desde 2016)
+===================================================== */
+
+const etFmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'numeric',hour12:false});
+
+function etMinutes(sec){
+ const p=etFmt.formatToParts(new Date(sec*1000));
+ return (Number(p.find(x=>x.type==='hour').value)%24)*60+Number(p.find(x=>x.type==='minute').value);
+}
+
+function alpacaCfg(){
+ return {k:$('alpKey').value.trim(),s:$('alpSecret').value.trim(),feed:$('alpFeed').value,proxy:$('alpProxy').value.trim()};
+}
+
+async function loadAlpacaBars(){
+
+ const ticker=$('ticker').value.trim().toUpperCase();
+
+ if(!/^[A-Z.]{1,10}$/.test(ticker))
+  throw Error('Alpaca opera acciones y ETF de EE.UU.: usá un ticker como NVDA o SPY.');
+
+ const cfg=alpacaCfg();
+
+ if(!cfg.proxy&&(!cfg.k||!cfg.s))
+  throw Error('Completá tus claves en el panel «Alpaca · claves y proxy».');
+
+ const interval=$('interval').value,period=$('period').value;
+ const tf={'5m':'5Min','15m':'15Min','30m':'30Min','1h':'1Hour','2h':'1Hour','4h':'1Hour','1d':'1Day','1wk':'1Week','1mo':'1Month'}[interval];
+ const days={'60d':60,'3mo':92,'6mo':183,'1y':365,'2y':730,'5y':1826,'10y':3652,'max':99999}[period];
+ const start=new Date(Math.max(Date.now()-days*864e5,Date.UTC(2016,0,4))).toISOString();
+ const end=new Date(Date.now()-20*60e3).toISOString();
+
+ const key='alp|'+[ticker,tf,start.slice(0,10),cfg.feed].join('|');
+ let rows=dataCache.get(key);
+
+ if(!rows){
+
+  rows=[];
+  let pages=0,truncated=false,got=0;
+  const base=(cfg.proxy||'https://data.alpaca.markets').replace(/\/$/,'');
+
+  // Se pide por tramos de un año, de a 4 en paralelo, y cada tramo se pagina por separado
+  const t0=Date.parse(start),t1=Date.parse(end),chunks=[];
+  for(let a=t0;a<t1;a+=366*864e5)
+   chunks.push([new Date(a).toISOString(),new Date(Math.min(a+366*864e5,t1)).toISOString()]);
+
+  const getChunk=async([s,e])=>{
+
+   const out=[];
+   let token='';
+
+   for(let page=1;page<=300;page++){
+
+    const qs='?timeframe='+tf+'&start='+encodeURIComponent(s)+'&end='+encodeURIComponent(e)+
+     '&limit=10000&adjustment=split&sort=asc&feed='+cfg.feed+(token?'&page_token='+encodeURIComponent(token):'');
+
+    let r;
+    try{
+     r=await fetch(base+'/v2/stocks/'+ticker+'/bars'+qs,{headers:{'APCA-API-KEY-ID':cfg.k,'APCA-API-SECRET-KEY':cfg.s}});
+    }catch(e){
+     throw Error('El navegador no pudo conectar con Alpaca (probablemente bloqueo CORS). Usá el proxy opcional del panel de Alpaca.');
+    }
+
+    if(!r.ok){
+     let m='';
+     try{m=(await r.json()).message;}catch(e){}
+     throw Error('Alpaca respondió '+r.status+(m?': '+m:'')+(cfg.feed==='sip'&&[403,422].includes(r.status)?' · Probá con el feed IEX.':''));
+    }
+
+    const j=await r.json();
+    (j.bars||[]).forEach(b=>out.push({timestamp:Math.floor(Date.parse(b.t)/1000),open:b.o,high:b.h,low:b.l,close:b.c,volume:b.v||0}));
+
+    pages++;
+    got+=(j.bars||[]).length;
+    $('status').textContent='Descargando '+ticker+' de Alpaca… '+pages+' páginas ('+got.toLocaleString('es-AR')+' velas)';
+
+    token=j.next_page_token;
+    if(!token)break;
+    if(page===300)truncated=true;
+   }
+
+   return out;
+  };
+
+  const results=[];
+  let nextChunk=0;
+
+  await Promise.all(Array.from({length:Math.min(4,chunks.length)},async()=>{
+   while(nextChunk<chunks.length){
+    const k=nextChunk++;
+    results[k]=await getChunk(chunks[k]);
+   }
+  }));
+
+  for(const part of results)for(const b of part)rows.push(b);
+
+  rows.sort((a,b)=>a.timestamp-b.timestamp);
+  rows=rows.filter((b,k)=>k===0||b.timestamp!==rows[k-1].timestamp);
+
+  rows.meta={pages,truncated};
+  dataCache.set(key,rows);
+ }
+
+ let out=rows;
+
+ // En velas intradía se deja solo la rueda regular (9:30 a 16:00, hora de Nueva York)
+ if(!['1d','1wk','1mo'].includes(interval)){
+  const from=['1h','2h','4h'].includes(interval)?540:570;
+  out=out.filter(b=>{const m=etMinutes(b.timestamp);return m>=from&&m<960;});
+ }
+
+ out=out.map(b=>({...b,date:formatYahooDate(b.timestamp,interval)}));
+
+ if(interval==='2h')out=resampleBars(out,2);
+ if(interval==='4h')out=resampleBars(out,4);
+
+ if(out.length<310)
+  throw Error('Alpaca devolvió '+out.length+' velas. Se necesitan al menos 310. Probá un período mayor.');
+
+ const meta=rows.meta||{},first=rows[0]?new Date(rows[0].timestamp*1000):null;
+ let note='pedido desde '+start.slice(0,10)+(first?' · Alpaca entregó desde '+first.toISOString().slice(0,10):'')+' · '+(meta.pages||'?')+' págs.';
+ if(meta.truncated)note+=' · ⚠ descarga cortada por el límite de páginas: usá una temporalidad mayor';
+ else if(first&&first-new Date(start)>45*864e5)note+=' · ⚠ Alpaca no tiene datos anteriores para este ticker/feed';
+
+ return {bars:out,ticker,period,interval,exchange:'Alpaca ('+cfg.feed.toUpperCase()+')',exName:'',currency:'USD',note};
+}
+
+const loadBars=()=>$('source').value==='alpaca'?loadAlpacaBars():loadYahooBars();
 
 /* =====================================================
    INDICADORES
@@ -1908,9 +2061,16 @@ function drawTradeChart(t){
  };
 
  plots.filter(q=>q.pane==='price').forEach(q=>{
-  const s=tvChart.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:true,title:q.name,crosshairMarkerVisible:false});
-  s.setData(mk(q));
-  tvLines.push({s,name:q.name});
+  // Un tramo por cada serie continua: así las líneas diarias (VWAP, rango) no se unen entre días
+  const runs=[];let cur=[];
+  mkAll(q).forEach(x=>{if(x.value===undefined){if(cur.length)runs.push(cur);cur=[];}else cur.push(x);});
+  if(cur.length)runs.push(cur);
+  runs.forEach((r,ri)=>{
+   const last=ri===runs.length-1;
+   const s=tvChart.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:last,title:last?q.name:'',crosshairMarkerVisible:false});
+   s.setData(r);
+   tvLines.push({s,name:q.name});
+  });
  });
 
  $('tradeKey').innerHTML=plots.map(q=>'<span style="color:'+q.color+';margin-right:14px">━ '+q.name+'</span>').join('');
@@ -2328,7 +2488,7 @@ $('run').onclick=async()=>{
   if(!(Number($('capital').value)>0))
    throw Error('El capital inicial debe ser mayor que cero.');
 
-  const loaded=await loadYahooBars();
+  const loaded=await loadBars();
 
   bars=loaded.bars;
   lastExName=loaded.exName;
@@ -2388,7 +2548,8 @@ $('run').onclick=async()=>{
    ' · '+trades.length+' operaciones'+
    ' · '+bars[0].date+' a '+bars.at(-1).date+
    (loaded.exchange?' · '+loaded.exchange:'')+
-   (loaded.currency?' · '+loaded.currency:'');
+   (loaded.currency?' · '+loaded.currency:'')+
+   (loaded.note?' · '+loaded.note:'');
 
  }catch(err){
 
@@ -2553,7 +2714,7 @@ $('batchRun').onclick=async()=>{
   $('batchOut').textContent='Procesando '+t+' ('+(k+1)+'/'+list.length+')…';
   try{
    $('ticker').value=t;
-   const L=await loadYahooBars();
+   const L=await loadBars();
    const r=runBacktest(L.bars,strat.compute(L.bars,params),cfg);
    const s=stats(r.trades,cfg.capital,r.equity),b=L.bars.slice(r.first);
    rows.push({t,n:r.trades.length,ret:r.equity.at(-1)/cfg.capital-1,bh:b.at(-1).close/b[0].close-1,dd:s.maxdd,win:s.win,pf:s.pf});
@@ -2566,6 +2727,14 @@ $('batchRun').onclick=async()=>{
   rows.map(x=>x.err?'<tr><td>'+esc(x.t)+'</td><td colspan="6" class="small">'+esc(x.err)+'</td></tr>'
    :'<tr><td>'+esc(x.t)+'</td><td>'+x.n+'</td>'+col(x.ret)+col(x.bh)+'<td>'+pct(x.dd)+'</td><td>'+pct(x.win)+'</td><td>'+(Number.isFinite(x.pf)?x.pf.toFixed(2):'∞')+'</td></tr>').join('')+
   '</tbody></table>';
+};
+try{
+ const a=JSON.parse(localStorage.getItem('bt_alpaca')||'{}');
+ $('alpKey').value=a.k||'';$('alpSecret').value=a.s||'';$('alpFeed').value=a.feed||'sip';$('alpProxy').value=a.proxy||'';
+}catch(e){}
+$('alpSave').onclick=()=>{
+ try{localStorage.setItem('bt_alpaca',JSON.stringify(alpacaCfg()));$('alpMsg').textContent='✔ Guardado en este navegador.';}
+ catch(e){$('alpMsg').textContent='No se pudo guardar.';}
 };
 $('prevTrade').onclick=()=>stepTrade(-1);
 $('nextTrade').onclick=()=>stepTrade(1);
