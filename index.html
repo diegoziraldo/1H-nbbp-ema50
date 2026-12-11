@@ -230,6 +230,16 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
  </div>
 
  <div class="field">
+  <span>DESDE (OPCIONAL)</span>
+  <input id="dateFrom" type="date">
+ </div>
+
+ <div class="field">
+  <span>HASTA (OPCIONAL)</span>
+  <input id="dateTo" type="date">
+ </div>
+
+ <div class="field">
   <span>FUENTE DE DATOS</span>
   <select id="source">
    <option value="yahoo">Yahoo Finance</option>
@@ -399,9 +409,13 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
     </div>
    </div>
 
+   <div id="pagerTop" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0"></div>
+
    <div class="tablewrap">
     <table id="tradeTable"></table>
    </div>
+
+   <div id="pagerBottom" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0"></div>
 
   </article>
 
@@ -751,18 +765,21 @@ async function loadYahooBars(){
 
  const interval=$('interval').value;
  const period=$('period').value;
+ const rg=dateRange(),hasRange=!!(rg.from||rg.to);
 
- if(['5m','15m','30m'].includes(interval)&&period!=='60d')
+ if(!hasRange&&['5m','15m','30m'].includes(interval)&&period!=='60d')
   throw Error('Yahoo Finance ofrece como máximo aproximadamente 60 días para velas de '+interval+'. Seleccioná «60 días» en Historial.');
 
- if(['1h','2h','4h'].includes(interval)&&['5y','10y','max'].includes(period))
+ if(!hasRange&&['1h','2h','4h'].includes(interval)&&['5y','10y','max'].includes(period))
   throw Error('Yahoo Finance limita las velas horarias a aproximadamente 2 años. Elegí hasta 2 años.');
 
  const apiInterval=yahooInterval(interval);
 
  const url='https://query1.finance.yahoo.com/v8/finance/chart/'+
   encodeURIComponent(ticker)+
-  '?range='+encodeURIComponent(period)+
+  (hasRange
+   ?'?period1='+Math.floor(Math.max(0,(rg.from||0)-warmDays(interval)*86400))+'&period2='+Math.floor(rg.to||Date.now()/1000)
+   :'?range='+encodeURIComponent(period))+
   '&interval='+apiInterval+
   '&events=div%2Csplits&includePrePost=false';
 
@@ -825,6 +842,28 @@ async function loadYahooBars(){
 }
 
 /* =====================================================
+   RANGO DE FECHAS PERSONALIZADO
+===================================================== */
+
+function dateRange(){
+ const f=$('dateFrom').value,t=$('dateTo').value;
+ return {
+  from:f?Date.parse(f+'T00:00:00Z')/1000:0,
+  to:t?Date.parse(t+'T23:59:59Z')/1000:0
+ };
+}
+
+// Días de velas previas que se piden para que los indicadores estén "calentados" al llegar a la fecha de inicio
+const warmDays=i=>({'5m':30,'15m':60,'30m':120,'1h':240,'2h':500,'4h':500,'1d':600,'1wk':3000,'1mo':9000}[i]||600);
+
+// Solo se opera desde la fecha de inicio; las velas anteriores son para calcular indicadores
+function maskFrom(sig,data){
+ const f=dateRange().from;
+ if(f)sig.valid=sig.valid.map((v,i)=>v&&Number(data[i].timestamp)>=f);
+ return sig;
+}
+
+/* =====================================================
    ALPACA (acciones y ETF de EE.UU., historial desde 2016)
 ===================================================== */
 
@@ -854,10 +893,17 @@ async function loadAlpacaBars(){
  const interval=$('interval').value,period=$('period').value;
  const tf={'5m':'5Min','15m':'15Min','30m':'30Min','1h':'1Hour','2h':'1Hour','4h':'1Hour','1d':'1Day','1wk':'1Week','1mo':'1Month'}[interval];
  const days={'60d':60,'3mo':92,'6mo':183,'1y':365,'2y':730,'5y':1826,'10y':3652,'max':99999}[period];
- const start=new Date(Math.max(Date.now()-days*864e5,Date.UTC(2016,0,4))).toISOString();
- const end=new Date(Date.now()-20*60e3).toISOString();
+ const rg=dateRange();
+ if(rg.from&&rg.to&&rg.from>=rg.to)throw Error('La fecha «Desde» tiene que ser anterior a «Hasta».');
 
- const key='alp|'+[ticker,tf,start.slice(0,10),cfg.feed].join('|');
+ let startMs=Math.max(Date.now()-days*864e5,Date.UTC(2016,0,4));
+ if(rg.from)startMs=Math.max(rg.from*1000-warmDays(interval)*864e5,Date.UTC(2016,0,4));
+ let endMs=Date.now()-20*60e3;
+ if(rg.to)endMs=Math.min(endMs,rg.to*1000);
+
+ const start=new Date(startMs).toISOString(),end=new Date(endMs).toISOString();
+
+ const key='alp|'+[ticker,tf,start.slice(0,10),end.slice(0,10),cfg.feed].join('|');
  let rows=dataCache.get(key);
 
  if(!rows){
@@ -952,7 +998,21 @@ async function loadAlpacaBars(){
  return {bars:out,ticker,period,interval,exchange:'Alpaca ('+cfg.feed.toUpperCase()+')',exName:'',currency:'USD',note};
 }
 
-const loadBars=()=>$('source').value==='alpaca'?loadAlpacaBars():loadYahooBars();
+async function loadBars(){
+
+ const L=await($('source').value==='alpaca'?loadAlpacaBars():loadYahooBars());
+ const rg=dateRange();
+
+ if(rg.to)L.bars=L.bars.filter(b=>Number(b.timestamp)<=rg.to);
+
+ if(L.bars.length<310)
+  throw Error('Quedaron '+L.bars.length+' velas en ese rango. Se necesitan al menos 310 (incluyendo las previas). Ampliá las fechas o usá una temporalidad mayor.');
+
+ if(rg.from||rg.to)
+  L.note=(L.note?L.note+' · ':'')+'rango: '+($('dateFrom').value||'inicio')+' a '+($('dateTo').value||'hoy')+' (se operó desde «Desde»; las velas previas calientan los indicadores)';
+
+ return L;
+}
 
 /* =====================================================
    INDICADORES
@@ -1540,6 +1600,17 @@ function destroyCharts(){
 
 function chart(id,type,labels,datasets,opts={}){
 
+ // Con muchas velas se dibujan como máximo ~2.000 puntos (el resultado se ve igual y no se traba)
+ const MAXP=2000,n0=labels.length;
+
+ if(n0>MAXP){
+  const step=Math.ceil(n0/MAXP),idx=[];
+  for(let i=0;i<n0;i+=step)idx.push(i);
+  if(idx[idx.length-1]!==n0-1)idx.push(n0-1);
+  labels=idx.map(i=>labels[i]);
+  datasets=datasets.map(d=>Array.isArray(d.data)&&d.data.length===n0?{...d,data:idx.map(i=>d.data[i])}:d);
+ }
+
  const c=new Chart($(id),{
 
   type,
@@ -1813,6 +1884,7 @@ function render(data,result,cfg){
   }
  });
 
+ tradePage=1;
  drawTable(ts);
 
  $('results').hidden=false;
@@ -1821,6 +1893,38 @@ function render(data,result,cfg){
 /* =====================================================
    TABLA DE OPERACIONES
 ===================================================== */
+
+let tradePage=1,tradePageSize=50;
+
+function renderPager(total){
+
+ const pages=Math.max(1,Math.ceil(total/tradePageSize));
+ tradePage=Math.min(Math.max(1,tradePage),pages);
+
+ const b=(label,pg,off)=>`<button type="button" class="secondary" data-pg="${pg}" ${off?'disabled':''}>${label}</button>`;
+
+ const html=
+  b('« Primera',1,tradePage<=1)+
+  b('‹ Anterior',tradePage-1,tradePage<=1)+
+  `<span class="small">Página ${tradePage} de ${pages}</span>`+
+  b('Siguiente ›',tradePage+1,tradePage>=pages)+
+  b('Última »',pages,tradePage>=pages)+
+  `<span class="small" style="margin-left:8px">Filas por página</span>`+
+  `<select class="pageSize">${[25,50,100,250].map(n=>`<option ${n===tradePageSize?'selected':''}>${n}</option>`).join('')}</select>`;
+
+ ['pagerTop','pagerBottom'].forEach(id=>{$(id).innerHTML=html;});
+
+ document.querySelectorAll('[data-pg]').forEach(x=>x.onclick=()=>{
+  tradePage=Number(x.dataset.pg);
+  drawTable(trades);
+ });
+
+ document.querySelectorAll('.pageSize').forEach(s=>s.onchange=()=>{
+  tradePageSize=Number(s.value);
+  tradePage=1;
+  drawTable(trades);
+ });
+}
 
 function drawTable(all){
 
@@ -1832,8 +1936,14 @@ function drawTable(all){
   (!g||(g==='win'?x.resultado_usd>0:x.resultado_usd<=0))
  );
 
+ renderPager(filtered.length);
+
+ const from=(tradePage-1)*tradePageSize;
+ const shown=filtered.slice(from,from+tradePageSize);
+
  $('tradeCount').textContent=
-  `${filtered.length} de ${all.length} operaciones`;
+  `${filtered.length} de ${all.length} operaciones`+
+  (filtered.length?` · mostrando ${from+1} a ${from+shown.length}`:'');
 
  const cols=[
   ['n','N.º'],
@@ -1859,7 +1969,7 @@ function drawTable(all){
 
   '<tbody>'+
 
-  filtered.map(x=>
+  shown.map(x=>
 
    '<tr>'+
 
@@ -2065,7 +2175,10 @@ function drawTradeChart(t){
   const runs=[];let cur=[];
   mkAll(q).forEach(x=>{if(x.value===undefined){if(cur.length)runs.push(cur);cur=[];}else cur.push(x);});
   if(cur.length)runs.push(cur);
+  const eIx=Math.max(0,arr.findIndex(c=>c.time>=sec(t.timestamp_entrada)));
+  const tLo=arr[Math.max(0,eIx-1500)].time,tHi=arr[Math.min(arr.length-1,eIx+3000)].time;
   runs.forEach((r,ri)=>{
+   if(r[r.length-1].time<tLo||r[0].time>tHi)return;
    const last=ri===runs.length-1;
    const s=tvChart.addLineSeries({color:q.color,lineWidth:2,priceLineVisible:false,lastValueVisible:last,title:last?q.name:'',crosshairMarkerVisible:false});
    s.setData(r);
@@ -2459,9 +2572,9 @@ async function copyPineScript(){
    EVENTOS DE FILTROS
 ===================================================== */
 
-$('filterEntry').onchange=()=>drawTable(trades);
+$('filterEntry').onchange=()=>{tradePage=1;drawTable(trades);};
 
-$('filterResult').onchange=()=>drawTable(trades);
+$('filterResult').onchange=()=>{tradePage=1;drawTable(trades);};
 
 $('closeTradeDetail').onclick=()=>{
  cancelAnimationFrame(tvRaf);
@@ -2513,7 +2626,7 @@ $('run').onclick=async()=>{
 
   };
 
-  const sig=cfg.strat.compute(bars,cfg.params);
+  const sig=maskFrom(cfg.strat.compute(bars,cfg.params),bars);
   lastSig=sig;
 
   // BACKTEST COMBINADO ORIGINAL
@@ -2715,7 +2828,7 @@ $('batchRun').onclick=async()=>{
   try{
    $('ticker').value=t;
    const L=await loadBars();
-   const r=runBacktest(L.bars,strat.compute(L.bars,params),cfg);
+   const r=runBacktest(L.bars,maskFrom(strat.compute(L.bars,params),L.bars),cfg);
    const s=stats(r.trades,cfg.capital,r.equity),b=L.bars.slice(r.first);
    rows.push({t,n:r.trades.length,ret:r.equity.at(-1)/cfg.capital-1,bh:b.at(-1).close/b[0].close-1,dd:s.maxdd,win:s.win,pf:s.pf});
   }catch(e){rows.push({t,err:e.message});}
