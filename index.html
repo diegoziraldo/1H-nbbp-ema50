@@ -397,6 +397,8 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
     </div>
 
     <div class="actions">
+     <button id="allPine" type="button" class="secondary" disabled>Pine de todos los trades</button>
+
      <select id="filterEntry">
       <option value="">Todas las entradas</option>
      </select>
@@ -416,6 +418,26 @@ td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){
    </div>
 
    <div id="pagerBottom" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0"></div>
+
+   <div id="allPinePanel" hidden style="margin-top:16px;padding:16px;border:1px solid #2a3a50;border-radius:10px">
+    <h3>Pine Script con todos los trades (TradingView)</h3>
+    <div class="small" style="margin:8px 0">
+     Dibuja cada operación como una posición (zona verde hasta el objetivo, zona roja hasta el stop) sobre las velas correspondientes. TradingView limita cada script a 500 cajas, por eso los trades se reparten en varios scripts. Se exportan los trades que dejan los filtros de la tabla.
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+     <select id="pineChunkSize">
+      <option value="50">50 trades por script</option>
+      <option value="100" selected>100 trades por script</option>
+      <option value="150">150 trades por script</option>
+      <option value="200">200 trades por script</option>
+     </select>
+     <select id="pineChunk"></select>
+     <button id="copyChunk" type="button">Copiar este script</button>
+     <button id="downloadChunks" type="button" class="secondary">Descargar todos los scripts</button>
+    </div>
+    <textarea id="allPineCode" readonly spellcheck="false" style="width:100%;min-height:280px;resize:vertical;background:#0b1119;color:#c5e1f5;border:1px solid var(--line);border-radius:8px;padding:14px;font:12px/1.5 monospace"></textarea>
+    <div id="allPineMsg" class="small" style="margin-top:8px"></div>
+   </div>
 
   </article>
 
@@ -2386,6 +2408,102 @@ function showWrunScript(open){
 }
 
 /* =====================================================
+   PINE SCRIPT CON TODOS LOS TRADES
+===================================================== */
+
+let pineCur=0;
+
+function filteredTrades(){
+ const f=$('filterEntry').value,g=$('filterResult').value;
+ return trades.filter(x=>(!f||x.tipo===f)&&(!g||(g==='win'?x.resultado_usd>0:x.resultado_usd<=0)));
+}
+
+function allTradesPine(list,part,parts){
+
+ const ticker=$('ticker').value.trim().toUpperCase();
+ const name=STRAT().name.replace(/"/g,"'");
+ const sec=x=>{x=Number(x);return x>1e11?Math.round(x/1000):x;};
+ const f=n=>Number(n).toFixed(6);
+ const arr=(type,key,fn)=>`var array<${type}> ${key} = array.from(${list.map(fn).join(', ')})`;
+
+ const target=t=>t.target!=null?t.target:(t.side==='short'?Math.min(t.salida,t.entrada):Math.max(t.salida,t.entrada));
+
+ return `//@version=6
+indicator("BT ${ticker} · ${name} · trades ${list[0].n}-${list.at(-1).n}", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500)
+
+// Script ${part} de ${parts}. Cada operación: zona verde (entrada -> objetivo), zona roja (entrada -> stop).
+showLabels = input.bool(true, "Mostrar etiqueta de resultado")
+
+${arr('int','tE',t=>sec(t.timestamp_entrada)*1000)}
+${arr('int','tX',t=>sec(t.timestamp_salida)*1000)}
+${arr('float','pE',t=>f(t.entrada))}
+${arr('float','pS',t=>f(t.stop))}
+${arr('float','pT',t=>f(target(t)))}
+${arr('float','pX',t=>f(t.salida))}
+${arr('int','nn',t=>t.n)}
+${arr('int','dr',t=>t.side==='short'?-1:1)}
+${arr('float','rs',t=>(t.resultado*100).toFixed(2))}
+
+// -1 = sin entrada todavía, >=0 = barra de entrada, -2 = ya dibujada
+var array<int> eI = array.new_int(array.size(tE), -1)
+var int first = 0
+
+profitColor = #089981
+lossColor   = #F23645
+entryColor  = #787B86
+
+total = array.size(tE)
+
+if first < total
+    for k = first to total - 1
+        if array.get(tE, k) > time
+            break
+        st = array.get(eI, k)
+        if st == -2
+            continue
+        if st == -1
+            st := bar_index
+            array.set(eI, k, st)
+        if time >= array.get(tX, k) or barstate.islast
+            xi = bar_index > st ? bar_index : st + 1
+            en = array.get(pE, k)
+            sl = array.get(pS, k)
+            tp = array.get(pT, k)
+            ex = array.get(pX, k)
+            box.new(st, math.max(en, tp), xi, math.min(en, tp), border_color=profitColor, border_width=1, bgcolor=color.new(profitColor, 85))
+            box.new(st, math.max(en, sl), xi, math.min(en, sl), border_color=lossColor, border_width=1, bgcolor=color.new(lossColor, 85))
+            line.new(st, en, xi, en, color=entryColor)
+            if showLabels
+                res = array.get(rs, k)
+                label.new(xi, ex, "#" + str.tostring(array.get(nn, k)) + (array.get(dr, k) > 0 ? " LONG " : " SHORT ") + (res >= 0 ? "+" : "") + str.tostring(res, "#.##") + "%", style=label.style_label_left, color=res >= 0 ? profitColor : lossColor, textcolor=color.white, size=size.tiny)
+            array.set(eI, k, -2)
+    while first < total and array.get(eI, first) == -2
+        first += 1
+`;
+}
+
+function refreshAllPine(){
+
+ const list=filteredTrades();
+ const size=Number($('pineChunkSize').value)||100;
+ const parts=Math.max(1,Math.ceil(list.length/size));
+
+ pineCur=Math.min(pineCur,parts-1);
+
+ $('pineChunk').innerHTML=Array.from({length:parts},(_,i)=>
+  `<option value="${i}" ${i===pineCur?'selected':''}>Trades ${i*size+1} a ${Math.min(list.length,(i+1)*size)} · script ${i+1} de ${parts}</option>`
+ ).join('');
+
+ const chunk=list.slice(pineCur*size,(pineCur+1)*size);
+
+ $('allPineCode').value=chunk.length?allTradesPine(chunk,pineCur+1,parts):'// No hay operaciones para exportar con los filtros actuales.';
+
+ $('allPineMsg').textContent=
+  list.length+' operaciones en '+parts+' script'+(parts>1?'s':'')+'. '+
+  'En TradingView: Pine Editor → pegá el script → «Añadir al gráfico», con el mismo activo y la misma temporalidad. Para ver otro tramo, reemplazá el script.';
+}
+
+/* =====================================================
    GENERADOR PINE SCRIPT PARA TRADINGVIEW
 ===================================================== */
 
@@ -2572,9 +2690,9 @@ async function copyPineScript(){
    EVENTOS DE FILTROS
 ===================================================== */
 
-$('filterEntry').onchange=()=>{tradePage=1;drawTable(trades);};
+$('filterEntry').onchange=()=>{tradePage=1;drawTable(trades);if(!$('allPinePanel').hidden)refreshAllPine();};
 
-$('filterResult').onchange=()=>{tradePage=1;drawTable(trades);};
+$('filterResult').onchange=()=>{tradePage=1;drawTable(trades);if(!$('allPinePanel').hidden)refreshAllPine();};
 
 $('closeTradeDetail').onclick=()=>{
  cancelAnimationFrame(tvRaf);
@@ -2653,6 +2771,7 @@ $('run').onclick=async()=>{
 
   $('exportXlsx').disabled=false;
   $('exportCsv').disabled=false;
+  $('allPine').disabled=false;
 
   $('status').textContent=
    'Backtest terminado · '+loaded.ticker+
@@ -2848,6 +2967,30 @@ try{
 $('alpSave').onclick=()=>{
  try{localStorage.setItem('bt_alpaca',JSON.stringify(alpacaCfg()));$('alpMsg').textContent='✔ Guardado en este navegador.';}
  catch(e){$('alpMsg').textContent='No se pudo guardar.';}
+};
+$('allPine').onclick=()=>{
+ pineCur=0;
+ $('allPinePanel').hidden=false;
+ refreshAllPine();
+ $('allPinePanel').scrollIntoView({behavior:'smooth',block:'nearest'});
+};
+$('pineChunkSize').onchange=()=>{pineCur=0;refreshAllPine();};
+$('pineChunk').onchange=()=>{pineCur=Number($('pineChunk').value);refreshAllPine();};
+$('copyChunk').onclick=()=>{
+ navigator.clipboard?.writeText($('allPineCode').value).then(()=>{$('allPineMsg').textContent='✔ Script copiado al portapapeles.';}).catch(()=>{$('allPineCode').select();});
+};
+$('downloadChunks').onclick=()=>{
+ const list=filteredTrades(),size=Number($('pineChunkSize').value)||100;
+ const parts=Math.max(1,Math.ceil(list.length/size)),t=$('ticker').value.trim().toUpperCase();
+ for(let i=0;i<parts;i++){
+  setTimeout(()=>{
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob([allTradesPine(list.slice(i*size,(i+1)*size),i+1,parts)],{type:'text/plain'}));
+   a.download='trades_'+t+'_parte'+(i+1)+'de'+parts+'.pine';
+   a.click();
+   URL.revokeObjectURL(a.href);
+  },i*400);
+ }
 };
 $('prevTrade').onclick=()=>stepTrade(-1);
 $('nextTrade').onclick=()=>stepTrade(1);
