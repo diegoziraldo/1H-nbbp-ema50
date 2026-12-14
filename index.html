@@ -1060,7 +1060,7 @@ function ema(values,len){
 }
 
 function nbbpCompute(data,P){
- const window=P.window,deferred=P.deferred;
+ const window=P.window,deferred=P.deferred,atCross=P.atCross;
 
  const n=data.length;
 
@@ -1148,6 +1148,14 @@ function nbbpCompute(data,P){
   s1[i]=((above&&crossZero&&!hammer)||first)&&green;
 
   s2[i]=above&&bbp[i-1]>0&&green&&crossSignal&&!hammer;
+
+  // Opción: entrar en la misma vela del cruce del BBP, aunque el precio esté bajo la EMA 50.
+  // Como el stop no puede quedar por encima del precio, en ese caso el stop es el mínimo de la vela.
+  if(atCross){
+   s1[i]=ok&&crossZero&&green&&!hammer;
+   pending=false;
+   stop[i]=above?ema50[i]:low[i];
+  }
  }
 
  return {valid,stop,signals:{ENTRADA_1:s1,ENTRADA_2:s2},plots:[
@@ -1176,7 +1184,8 @@ registerStrategy({
  desc:'Cruce del NBBP sobre cero y sobre su señal, con filtro de EMA 50',
  params:[
   {key:'window',label:'VENTANA NBBP (0 = histórico)',type:'number',value:0,min:0},
-  {key:'deferred',label:'Entrada 1 diferida',type:'checkbox',value:true}
+  {key:'deferred',label:'Entrada 1 diferida',type:'checkbox',value:true},
+  {key:'atCross',label:'Entrar en el cruce del BBP aunque esté bajo la EMA 50',type:'checkbox',value:false}
  ],
  variants:[
   {id:'ENTRADA_1',label:'ENTRADA 1',tag:'Primera señal',color:'#2dd4bf'},
@@ -2456,7 +2465,7 @@ total = array.size(tE)
 
 if first < total
     for k = first to total - 1
-        if array.get(tE, k) > time
+        if array.get(tE, k) >= time_close
             break
         st = array.get(eI, k)
         if st == -2
@@ -2464,7 +2473,7 @@ if first < total
         if st == -1
             st := bar_index
             array.set(eI, k, st)
-        if time >= array.get(tX, k) or barstate.islast
+        if time_close > array.get(tX, k) or barstate.islast
             xi = bar_index > st ? bar_index : st + 1
             en = array.get(pE, k)
             sl = array.get(pS, k)
@@ -2585,12 +2594,12 @@ resPct    = (exitPrice / entryPrice - 1) * 100
 var int eIdx = na
 var bool drawn = false
 
-// Primera vela a partir de la fecha de entrada
-if na(eIdx) and time >= entryTime
+// Vela que contiene la fecha de entrada (sirve igual en diario, intradía y con distintas zonas horarias)
+if na(eIdx) and time_close > entryTime
     eIdx := bar_index
 
 // Se dibuja al llegar a la vela de salida (o en la última vela si sigue abierta)
-if not drawn and not na(eIdx) and (time >= exitTime or barstate.islast)
+if not drawn and not na(eIdx) and (time_close > exitTime or barstate.islast)
 
     drawn := true
 
